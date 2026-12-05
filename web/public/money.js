@@ -54,13 +54,19 @@ const originToggle=id=>`<details data-origin="${esc(id)}"><summary>内訳</summa
  $('moneyView').removeEventListener('toggle',originListener,true);
  originListener=showOrigins;$('moneyView').addEventListener('toggle',originListener,true);
 $('moneyDays').innerHTML=`<table><thead><tr><th>日付</th><th class="number">最終額</th><th class="number">本人所持金</th><th class="number">リテイナー所持金</th><th class="number">前日比</th><th>当日の変動した保管先</th></tr></thead><tbody>${d.days.map(r=>`<tr><td>${r.date}</td><td class="number">${fmt(r.value)}</td><td class="number">${r.amounts.personal==null?'—':fmt(r.amounts.personal)}</td><td class="number">${r.amounts.retainers==null?'—':fmt(r.amounts.retainers)}</td><td class="number">${delta(r.change)}</td><td>${originToggle(r.date)}</td></tr>`).join('')||'<tr><td colspan="6">この期間の記録はありません。</td></tr>'}</tbody></table>`;
-$('moneyChanges').innerHTML=`<table><thead><tr><th>記録日時</th><th class="number">金額</th><th class="number">増減</th><th>変動した保管先</th><th class="number">本人所持金</th><th class="number">リテイナー所持金</th></tr></thead><tbody>${d.changes.filter(r=>r.delta!==0).map(r=>`<tr><td>${esc(new Date(r.at).toLocaleString('ja-JP'))}</td><td class="number">${fmt(r.amounts.value)}</td><td class="number">${delta(r.delta)}</td><td>${originToggle(r.at)}</td><td class="number">${r.amounts.personal==null?'—':fmt(r.amounts.personal)}</td><td class="number">${r.amounts.retainers==null?'—':fmt(r.amounts.retainers)}</td></tr>`).join('')||'<tr><td colspan="6">この期間の変更記録はありません。</td></tr>'}</tbody></table>`;
+const changesTable=$('moneyChanges');
+changesTable.innerHTML=`<table><thead><tr><th>記録日時</th><th class="number">金額</th><th class="number">増減</th><th>変動した保管先</th><th class="number">本人所持金</th><th class="number">リテイナー所持金</th></tr></thead><tbody></tbody></table>`;
+const toggle=$('showZeroChanges');
+function renderChanges(){changesTable.querySelector('tbody').innerHTML=d.changes.filter(r=>toggle.checked||r.delta!==0).map(r=>`<tr><td>${esc(new Date(r.at).toLocaleString('ja-JP'))}</td><td class="number">${fmt(r.amounts.value)}</td><td class="number">${delta(r.delta)}</td><td>${originToggle(r.at)}</td><td class="number">${r.amounts.personal==null?'—':fmt(r.amounts.personal)}</td><td class="number">${r.amounts.retainers==null?'—':fmt(r.amounts.retainers)}</td></tr>`).join('')||'<tr><td colspan="6">この期間の変更記録はありません。</td></tr>';}
+renderChanges();
+toggle.onchange=()=>{try{localStorage.setItem('allagan.showZeroChanges',String(toggle.checked));}catch{}renderChanges();};
 lastQuery=queryKey;
  if(openDetails.length){const open=new Set(openDetails);for(const el of document.querySelectorAll('#moneyView details[data-origin]'))if(open.has(el.dataset.origin))el.open=true;}
 document.querySelectorAll('#moneyView .sales-heading').forEach((el,i)=>el.textContent=i===0?(itemTrend||valuation?'日別の最終記録':points?'日別の最終記録ポイント':'日別の最終記録額'):(itemTrend||valuation?'個数・参考額の変動履歴':points?'ポイントの変動履歴':'金額の変動履歴'));
 if(itemTrend||valuation){for(const el of document.querySelectorAll('#moneyDays th,#moneyChanges th'))el.textContent=el.textContent.replaceAll('金額',d.unit==='個'?'個数':priceTrend||valuation&&$('itemHistoryMetric').value==='list'?'アイテム価格':valuation&&d.pricing==='market'?'マーケット価格':'NPC売却').replaceAll('最終額','最終記録');}
 if(points){$('moneyWarning').textContent=$('moneyWarning').textContent.replaceAll('金額','ポイント');for(const el of document.querySelectorAll('#moneyDays th,#moneyChanges th,#moneyView .sales-heading'))el.textContent=el.textContent.replaceAll('金額','ポイント').replaceAll('最終額','最終ポイント');}
 }catch(e){if(request===seq){$('moneyWarning').hidden=false;$('moneyWarning').textContent=e.message;}}}
+try{$('showZeroChanges').checked=localStorage.getItem('allagan.showZeroChanges')==='true';}catch{}
 $('moneyDay').value=$('moneyFrom').value=$('moneyTo').value=today();for(const id of ['moneyEntity','moneyPeriod','moneyDay','moneyFrom','moneyTo','itemHistoryMetric','itemHistoryCharacter'])$(id).onchange=()=>loadMoney();
 
 function renderMoneyChart(d,mode,from,to){

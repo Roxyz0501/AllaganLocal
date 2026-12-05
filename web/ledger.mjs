@@ -7,15 +7,15 @@ export function validHistoryDate(day){
  return Number.isFinite(value.getTime())&&value.toISOString().slice(0,10)===day;
 }
 function combinedTimeline(sources,sum){
- const events=new Map();
- sources.forEach((s,i)=>{for(const p of [...s.changes,...Object.values(s.days)]){if(!events.has(p.at))events.set(p.at,new Map());events.get(p.at).set(i,p);}});
+ const events=new Map(),recordedChanges=new Set();
+ sources.forEach((s,i)=>{for(const point of s.changes)recordedChanges.add(point.at);for(const p of [...s.changes,...Object.values(s.days)]){if(!events.has(p.at))events.set(p.at,new Map());events.get(p.at).set(i,p);}});
  const latest=new Map(),changes=[];let day='';
  for(const at of [...events.keys()].sort()){
   const nextDay=japanDay(new Date(at));
   if(nextDay!==day){for(const i of latest.keys())if(!sources[i].days[nextDay])latest.delete(i);day=nextDay;}
   for(const [i,p] of events.get(at))latest.set(i,p);
   const amounts=sum(sources.map((_,i)=>latest.get(i)));
-  if(!changes.length||japanDay(new Date(changes.at(-1).at))!==day||JSON.stringify(changes.at(-1).amounts)!==JSON.stringify(amounts))changes.push({at,amounts});
+  if(recordedChanges.has(at)||!changes.length||japanDay(new Date(changes.at(-1).at))!==day||JSON.stringify(changes.at(-1).amounts)!==JSON.stringify(amounts))changes.push({at,amounts});
  }
  return changes;
 }

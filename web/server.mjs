@@ -251,7 +251,7 @@ const server=http.createServer(async(req,res)=>{
       return res.end('(()=>{try{const settings='+JSON.stringify(settings)+';for(const [key,value] of Object.entries(settings)){if(localStorage.getItem(key)===null)localStorage.setItem(key,value);}}catch{}})();');
     }
     if(req.method==='GET'&&url.pathname==='/api/history-files')return send(res,200,await historyFiles.read(url.searchParams.get('refresh')==='1'));
-    if(req.method==='GET'&&url.pathname==='/api/health')return send(res,200,{app:'allagan-local',version:'1.3.0.10',pid:process.pid,control:true});
+    if(req.method==='GET'&&url.pathname==='/api/health')return send(res,200,{app:'allagan-local',version:'1.3.0.11',pid:process.pid,control:true});
     if(req.method==='GET'&&url.pathname==='/api/bootstrap')return send(res,200,{token,state,status:status()});
     if(req.method==='GET'&&url.pathname==='/api/status')return send(res,200,status());
     if(req.method==='GET'&&url.pathname==='/api/money-history'){const day=url.searchParams.get('day')||japanDay(),from=url.searchParams.get('from')||'',to=url.searchParams.get('to')||'';if(!validHistoryDate(day)||(from&&!validHistoryDate(from))||(to&&!validHistoryDate(to))||(from&&from>(to||day)))return send(res,400,{error:'日付が不正です。'});const params=url.searchParams,selectedKey=params.get('key')||'all:gil',metric=params.get('metric')||'count',character=params.get('character')||'';

@@ -34,3 +34,15 @@ test('a two-item transfer preserves family count and price and attributes both s
   await store.close();
  } finally{await rm(dir,{recursive:true,force:true});}
 });
+test('global history keeps a same-day transfer timestamp even when all combined amounts are unchanged',()=>{
+ const before='2026-12-05T01:00:00Z',after='2026-12-05T02:00:00Z';
+ let ledger={version:1,series:{}};
+ for(const [at,player,retainer] of [[before,4,1],[after,2,3]]){
+  const locations=[{owner:'111',category:1,value:player},{owner:'333',category:4,value:retainer}];
+  ledger=recordMoney(ledger,[{key:'item-owner:111:5',label:'Dye',value:5,locations}],new Date(at)).ledger;
+ }
+ const view=moneyView(scopedItems(ledger,'',new Set(),'item:5'),'item:5','2026-12-05');
+ const row=historyOrigins(view,ledger,[],new Set(),'item:5','count').changes.find(p=>Date.parse(p.at)===Date.parse(after));
+ assert.equal(row.delta,0);
+ assert.deepEqual(row.origins.map(o=>o.quantityDelta),[-2,2]);
+});
