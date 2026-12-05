@@ -225,3 +225,9 @@ In-game acceptance remains unverified and some detailed text is not translated; 
 - Release: https://github.com/Roxyz0501/AllaganLocal/releases/tag/v1.3.0.9
 - Source 0a2267e61d6c24c987b617c3c5d5ee423ea21d88, index ae8794695becdb888b1b6d6871999497aa6a5124. Anonymous ZIP matches local build, SHA256 a9886f8d5c2d9a763cd19fbe9ed0fa053bb09936b55ed14c65c6225e8e23eb2a. Public repository, icon and release returned HTTP 200.
 - Shared Information tab lists Allagan Tools, AllaganMarket, Gil Ledger and Character Archive. Both common sources match the canonical files byte for byte. Tab order tests, Release build and packaged runtime checks passed. In-game installer interaction untested.
+
+## 2026-12-05 Allagan Local 1.3.0.10
+
+- Release: https://github.com/Roxyz0501/AllaganLocal/releases/tag/v1.3.0.10
+- Source 58531ebaad1a2da12771976c8d3eab1415465d71, shared index 153436fe44d78b39d3ca2d3c448593661bf83c10. Public ZIP matched the local build (SHA256 46d029320d58a36407c764d55ebf2cc38aeafe5c4bcc49a61067ea5ffb0df679). Public repository, tag, icon and index verified.
+- 84 regression tests passed. Browser checks covered five JST windows, character and list metrics, empty periods and a two-item player-to-retainer move with unchanged family quantity and both signed location changes. Packaged server and seven dictionaries verified. Live game update untested.
