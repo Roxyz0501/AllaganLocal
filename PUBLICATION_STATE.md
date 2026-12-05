@@ -231,3 +231,8 @@ In-game acceptance remains unverified and some detailed text is not translated; 
 - Release: https://github.com/Roxyz0501/AllaganLocal/releases/tag/v1.3.0.10
 - Source 58531ebaad1a2da12771976c8d3eab1415465d71, shared index 153436fe44d78b39d3ca2d3c448593661bf83c10. Public ZIP matched the local build (SHA256 46d029320d58a36407c764d55ebf2cc38aeafe5c4bcc49a61067ea5ffb0df679). Public repository, tag, icon and index verified.
 - 84 regression tests passed. Browser checks covered five JST windows, character and list metrics, empty periods and a two-item player-to-retainer move with unchanged family quantity and both signed location changes. Packaged server and seven dictionaries verified. Live game update untested.
+
+## 2026-12-05 Allagan Local 1.3.0.11
+
+- Release https://github.com/Roxyz0501/AllaganLocal/releases/tag/v1.3.0.11. Source a3c625679fe1675098a4d909024fbc7a100c4021, index 2ec4581f3bfe2f8f5d88b55f7e1cff106f7d50ae. Public ZIP matches local package, SHA256 b0eb0c577ba95f3f0c34bfe16453ff9c5ba0487b0990e4b291ac11a998b0479d.
+- 85 regression tests passed. Browser verified a zero-net transfer row, both signed storage changes and hiding the row again. Packaged runtime and public distribution verified. Live Dalamud update untested.
