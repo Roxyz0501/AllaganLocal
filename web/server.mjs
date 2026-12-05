@@ -55,7 +55,7 @@ const dailyHistory=new DailyHistory(ledgerPath);let ledgerReady=false;
 try{ledger=await dailyHistory.load({latestOnly:true});ledgerReady=true;}catch{ledgerError='金額履歴を読み込めません。元ファイルを保持し、追記を停止しています。';}
 let moneyQueue=Promise.resolve(),moneyStamp='',moneyState,pendingMoney;
 let moneyRunning=false,moneyRequested=false;function captureMoney(){moneyRequested=true;if(moneyRunning)return moneyQueue;moneyRunning=true;const job=(async()=>{try{do{moneyRequested=false;await captureMoneyNow();}while(moneyRequested);}finally{moneyRunning=false;}})();moneyQueue=job;return job;}
-function commitMoney(next,stamp,capturedState){ledger=next.ledger;for(const s of Object.values(ledger.series)){s.changes=s.changes.slice(-1);for(const day of Object.keys(s.days))if(day<previousDay(japanDay()))delete s.days[day];}moneyStamp=stamp;moneyState=capturedState;ledgerError='';pendingMoney=null;historyFiles.invalidate();}
+function commitMoney(next,stamp,capturedState){ledger=next.ledger;const yesterday=previousDay(japanDay());for(const s of Object.values(ledger.series)){s.changes=s.changes.slice(-1);for(const day of Object.keys(s.days))if(day<yesterday)delete s.days[day];}moneyStamp=stamp;moneyState=capturedState;ledgerError='';pendingMoney=null;historyFiles.invalidate();}
 async function captureMoneyNow(){
  if(!ledgerReady||dailyHistory.failures>=3||!savedSlots.length)return;
  if(pendingMoney){const {next,stamp,capturedState}=pendingMoney;try{await dailyHistory.append(next.patches,next.ledger.startedAt);commitMoney(next,stamp,capturedState);}catch(e){ledgerError=e.message;}return;}
@@ -90,7 +90,7 @@ async function captureMoneyNow(){
  observations.push({key:'asset-summary:'+o.id,label:o.name,...a,value:a.quantity,listedStacks:o.type==='キャラクター'?o.retainerListedStacks:o.listedStacks,listedQuantity:o.type==='キャラクター'?o.retainerListedQuantity:o.listedQuantity});
  }
  observations.push({key:'all:items',label:'全アイテム',value:itemCount,price:unknownItemPrices?null:itemPrice,personal:null,retainers:null});
- const listInventory=aggregate(records);
+ const listInventory=all;
  for(const list of state.lists){const valued=list.items.filter(i=>!currencyIds.has(i.id)).map(i=>valueItem(applyExclusions({...catalogMap.get(i.id),...i,...(listInventory.get(i.id)||{quantity:0,locations:[]})},i.excludedLocations)));const summary=summarize(valued),byOwner={},byPlace={};for(const item of valued)for(const l of item.locations||[]){if(l.excluded)continue;const placeKey=l.owner+':'+l.category+':'+item.id,z=byPlace[placeKey]||(byPlace[placeKey]={market:0,itemId:item.id,itemName:item.name||`アイテム #${item.id}`,owner:l.owner,category:l.category,quantity:0,value:0});z.quantity+=l.quantity;const mv=marketValue({...l,locations:[l]},marketPrices.item(item.id,'').region,cashTags.has(item.id),marketPrices.item(item.id,'').marketable).value;z.market+=mv;if(l.quantity&&item.sell==null)z.value=null;else if(z.value!=null)z.value+=l.quantity*(item.sell||0);const a=byOwner[l.owner]||(byOwner[l.owner]={value:0,quantity:0,market:0});a.quantity+=l.quantity;a.market+=mv;if(l.quantity&&item.sell==null)a.value=null;else if(a.value!=null)a.value+=l.quantity*(item.sell||0);}observations.push({locations:Object.values(byPlace),owners:byOwner,key:'list:'+list.id,label:list.name,quantity:summary.quantity,value:summary.unknownPrices?null:summary.sellTotal,personal:null,retainers:null});}
  const next=recordMoney(ledger,observations);if(next.changed){pendingMoney={next,stamp,capturedState:state};try{await dailyHistory.append(next.patches,next.ledger.startedAt);commitMoney(next,stamp,pendingMoney.capturedState);}catch{ledgerError='金額履歴を保存できません。保存先を確認してください。';}}
 }
@@ -215,7 +215,9 @@ const server=http.createServer(async(req,res)=>{
      if(url.pathname.endsWith('retry')){dailyHistory.retry();await settingsWriter.retry();await captureMoney();}await flushServer();send(res,200,{ok:true});if(url.pathname.endsWith('stop'))setImmediate(()=>stopServer().catch(e=>console.error(e.message)));return;
     }
     if(closing)return send(res,503,{error:'Server stopping'});
-    const omitted=new Set([...excludedGilKeys(url.searchParams)].map(key=>key.split(':')[1]));const activeRecords=records.filter(r=>!omitted.has(r.owner));
+    let exclusions;const excludedKeys=()=>exclusions??=excludedGilKeys(url.searchParams);
+    let omittedOwners;const omittedSet=()=>omittedOwners??=new Set([...excludedKeys()].map(key=>key.split(':')[1]));
+    const activeRecords=()=>records.filter(r=>!omittedSet().has(r.owner));
     if(req.method==='GET'&&/^\/api\/item-link\/\d+$/.test(url.pathname)){
       const id=Number(url.pathname.split('/').at(-1)),item=catalogMap.get(id);if(!item)return directError(req,res,404,'アイテムが見つかりません。');
       try{const target=await getItemLink(id,item.name);res.writeHead(302,{Location:target,'Cache-Control':'no-store'});return res.end();}catch(error){return directError(req,res,502,error.message);}
@@ -249,13 +251,46 @@ const server=http.createServer(async(req,res)=>{
       return res.end('(()=>{try{const settings='+JSON.stringify(settings)+';for(const [key,value] of Object.entries(settings)){if(localStorage.getItem(key)===null)localStorage.setItem(key,value);}}catch{}})();');
     }
     if(req.method==='GET'&&url.pathname==='/api/history-files')return send(res,200,await historyFiles.read(url.searchParams.get('refresh')==='1'));
-    if(req.method==='GET'&&url.pathname==='/api/health')return send(res,200,{app:'allagan-local',version:'1.3.0.9',pid:process.pid,control:true});
+    if(req.method==='GET'&&url.pathname==='/api/health')return send(res,200,{app:'allagan-local',version:'1.3.0.10',pid:process.pid,control:true});
     if(req.method==='GET'&&url.pathname==='/api/bootstrap')return send(res,200,{token,state,status:status()});
     if(req.method==='GET'&&url.pathname==='/api/status')return send(res,200,status());
-    if(req.method==='GET'&&url.pathname==='/api/money-history'){const day=url.searchParams.get('day')||japanDay(),from=url.searchParams.get('from')||'',to=url.searchParams.get('to')||'';if(!validHistoryDate(day)||(from&&!validHistoryDate(from))||(to&&!validHistoryDate(to))||(from&&from>(to||day)))return send(res,400,{error:'日付が不正です。'});const ledger=await dailyHistory.read({from:previousDay(from||day),to:to||day});const selectedKey=url.searchParams.get('key')||'all:gil',itemScope=selectedKey.startsWith('item:')||selectedKey==='all:items';const totals=itemScope?itemMetricLedger(scopedItems(ledger,url.searchParams.get('character'),omitted,selectedKey),url.searchParams.get('metric')):withMoneyTotals(selectedKey.startsWith('list:')||selectedKey==='all:lists'?listMetricLedger(visibleHistory(ledger,excludedGilKeys(url.searchParams),new Map(state.lists.map(l=>['list:'+l.id,url.searchParams.get('metric')==='market'?'market':url.searchParams.get('metric')==='price'?'npc':l.pricing||'npc']))),url.searchParams.get('metric')):visibleHistory(ledger,excludedGilKeys(url.searchParams)),excludedGilKeys(url.searchParams));return send(res,200,{...historyOrigins(moneyView(totals,selectedKey,day,url.searchParams.get('from')||'',url.searchParams.get('to')||''),ledger,directory(),omitted,selectedKey,url.searchParams.get('metric')||'count',url.searchParams.get('character')||'',new Map(state.lists.map(l=>['list:'+l.id,url.searchParams.get('metric')==='market'?'market':url.searchParams.get('metric')==='price'?'npc':l.pricing||'npc']))),pricing:url.searchParams.get('metric')==='market'?'market':url.searchParams.get('metric')==='price'?'npc':state.lists.find(l=>'list:'+l.id===selectedKey)?.pricing||'npc',characters:directory().filter(o=>o.type==='キャラクター'&&!omitted.has(o.id)).map(o=>({id:o.id,name:o.name,world:o.world})),entities:Object.entries(totals.series).filter(([key])=>!itemScope||key===selectedKey).filter(([key])=>itemScope?(key.startsWith('item:')||key==='all:items'):/^(all:|character:|fc:|retainer:|list:|points:)/.test(key)&&key!=='all:items').map(([key,s])=>({key,label:s.label})).concat(itemScope&&!totals.series[selectedKey]?[{key:selectedKey,label:catalogMap.get(Number(selectedKey.slice(5)))?.name||'未記録のアイテム'}]:[]),today:japanDay(),error:ledgerError});}
+    if(req.method==='GET'&&url.pathname==='/api/money-history'){const day=url.searchParams.get('day')||japanDay(),from=url.searchParams.get('from')||'',to=url.searchParams.get('to')||'';if(!validHistoryDate(day)||(from&&!validHistoryDate(from))||(to&&!validHistoryDate(to))||(from&&from>(to||day)))return send(res,400,{error:'日付が不正です。'});const params=url.searchParams,selectedKey=params.get('key')||'all:gil',metric=params.get('metric')||'count',character=params.get('character')||'';
+     const itemScope=selectedKey==='all:items'||selectedKey.startsWith('item:'),listScope=selectedKey==='all:lists'||selectedKey.startsWith('list:');
+     const summary=params.get('summary')==='1',excluded=excludedKeys(),omitted=omittedSet();
+     if(itemScope&&((character&&!/^\d+$/.test(character))||(selectedKey!=='all:items'&&!/^item:\d+$/.test(selectedKey))))return send(res,400,{error:'Invalid history target'});
+     const family=selectedKey==='all:retainers'||selectedKey.startsWith('retainer:')?'retainer':selectedKey==='all:points'||selectedKey.startsWith('points:')?'points':'gil';
+     const itemId=selectedKey==='all:items'?'all':selectedKey.slice(5);
+     const ownerIds=character?[character]:[...new Set(Object.keys(ledger.series).filter(key=>key.startsWith('item-owner:')&&key.endsWith(':'+itemId)).map(key=>key.split(':')[1]))];
+     const targeted=itemScope&&(summary||itemId!=='all')&&ownerIds.length;
+     const patterns=targeted?ownerIds.filter(id=>!omitted.has(id)).map(id=>'item-owner:'+id+':'+itemId):itemScope?['item-owner:'+(character||'*')+':'+(selectedKey==='all:items'?(summary?'all':'*'):selectedKey.slice(5))]:listScope?['list:*']:family==='gil'?['character:*','fc:*','retainer:*']:[family+':*'];
+     const cancellation=new AbortController();res.once('close',()=>cancellation.abort());
+     const history=await dailyHistory.read({from:previousDay(from||day),to:to||day,patterns,signal:cancellation.signal});
+     const pricing=new Map(state.lists.map(l=>['list:'+l.id,metric==='market'?'market':metric==='price'?'npc':l.pricing||'npc']));
+     const totals=itemScope?itemMetricLedger(scopedItems(history,character,omitted,selectedKey),metric):withMoneyTotals(listScope?listMetricLedger(visibleHistory(history,excluded,pricing),metric):visibleHistory(history,excluded),excluded);
+     const owners=directory(),view=moneyView(totals,selectedKey,day,from,to);
+     const result=summary?view:historyOrigins(view,history,owners,omitted,selectedKey,metric,character,pricing);
+     // The browser only needs the scalar amounts. Owner/slot snapshots stay on the server.
+     function amounts(a){if(!a)return null;const {value,personal,retainers,missing,total,marketUnknown}=a;return {value,personal,retainers,missing,total,marketUnknown};}
+     for(const rows of [result.days,result.changes])for(const row of rows)row.amounts=amounts(row.amounts);
+     const labels=new Map();
+     const addLabel=(key,label)=>{if(!excluded.has(key))labels.set(key,label);};
+     if(itemScope)addLabel(selectedKey,totals.series[selectedKey]?.label||catalogMap.get(Number(selectedKey.slice(5)))?.name||selectedKey);
+     else{
+      const prefix=listScope?'list:':family==='gil'?null:family+':';
+      const allowed=key=>prefix?key.startsWith(prefix):key.startsWith('character:')||key.startsWith('fc:');
+      for(const [key,series] of Object.entries(ledger.series))if(allowed(key))addLabel(key,series.label);
+      if(listScope)for(const list of state.lists)addLabel('list:'+list.id,list.name);
+      for(const [key,series] of Object.entries(totals.series)){
+       const total=listScope?key==='all:lists':family==='gil'?['all:gil','all:fc','all:characters'].includes(key):key==='all:'+(family==='retainer'?'retainers':family);
+       if(total||allowed(key))addLabel(key,series.label);
+      }
+     }
+     const entities=Array.from(labels,([key,label])=>({key,label}));
+     if(!result.label)result.label=labels.get(selectedKey)||selectedKey;
+     return send(res,200,{...result,amounts:amounts(result.amounts),pricing:pricing.get(selectedKey)||(metric==='market'?'market':'npc'),characters:owners.filter(o=>o.type==='キャラクター'&&!omitted.has(o.id)).map(o=>({id:o.id,name:o.name,world:o.world})),entities,today:japanDay(),error:ledgerError});}
     if(req.method==='GET'&&url.pathname==='/api/owners')return send(res,200,{owners:withActivity(withOwnerAssets(withCashItems(directory(),records,catalogMap,state.cashItems||[]),records,catalogMap,state.cashItems||[],marketPrices),activityError?{entries:{}}:activity).map(o=>({...o,jobs:jobs.snapshot(o)?{capped:jobs.snapshot(o).capped,updatedAt:jobs.snapshot(o).updatedAt}:null,assetDayChanges:assetDayChanges(o),portraitStatus:o.type==='キャラクター'?getPortrait.status(o):null,pointChange:moneySummary(ledger,'points:'+o.id).change,dayChange:moneySummary(ledger,(o.type==='FC'?'fc:':o.type==='リテイナー'?'retainer:':'character:')+o.id).change})),updatedAt:sourceUpdated,activityWarning:activityError});
     if(req.method==='GET'&&url.pathname==='/api/storage'){
- const owners=directory(),view=storageView(savedSlots.filter(r=>!omitted.has(r.owner)),owners,catalogMap,url.searchParams),byId=new Map(owners.map(o=>[o.id,o]));
+ const owners=directory(),view=storageView(savedSlots.filter(r=>!omittedSet().has(r.owner)),owners,catalogMap,url.searchParams),byId=new Map(owners.map(o=>[o.id,o]));
  for(const c of view.containers)for(const r of c.items){r.sell=catalogMap.get(r.id)?.sell??null;r.buy=catalogMap.get(r.id)?.buy??null;r.market=marketPrices.item(r.id,byId.get(c.owner)?.world||'');r.cashItem=(state.cashItems||[]).includes(r.id);}
  const selected = byId.get(url.searchParams.get('owner'));
  const archive = selected?.type === 'キャラクター' ? await archiveForCharacter(selected.id) : undefined;
@@ -263,32 +298,32 @@ const server=http.createServer(async(req,res)=>{
 }
     if(req.method==='GET'&&url.pathname==='/api/storage-csv'){
       const p=new URLSearchParams(url.searchParams);p.delete('paged');const owners=directory(),byId=new Map(owners.map(o=>[o.id,o]));
-      const view=storageView(savedSlots.filter(r=>!omitted.has(r.owner)),owners,catalogMap,p);
+      const view=storageView(savedSlots.filter(r=>!omittedSet().has(r.owner)),owners,catalogMap,p);
       const rows=view.containers.filter(c=>!p.has('container')||String(c.id)===p.get('container')).flatMap(c=>c.items.map(r=>({...r,containerName:c.name||String(c.id),ownerName:byId.get(c.owner)?.name||c.owner})));
       const pages=Math.max(1,Math.ceil(rows.length/500)),page=Math.max(1,Math.min(pages,Math.floor(Number(p.get('page')))||1));
       const items=rows.slice((page-1)*500,page*500).map(r=>({...r,sell:catalogMap.get(r.id)?.sell??null,buy:catalogMap.get(r.id)?.buy??null,market:marketPrices.item(r.id,byId.get(r.owner)?.world||''),cashItem:(state.cashItems||[]).includes(r.id)}));
-      return send(res,200,{items,page,pages,revision:exportRevision(omitted)});
+      return send(res,200,{items,page,pages,revision:exportRevision(omittedSet())});
     }
     if(req.method==='GET'&&url.pathname==='/api/purchases'){
-      const result=await purchaseHistory.query(Object.fromEntries(url.searchParams),[...omitted].sort(),req.headers['if-none-match']||'');
+      const result=await purchaseHistory.query(Object.fromEntries(url.searchParams),[...omittedSet()].sort(),req.headers['if-none-match']||'');
       res.setHeader('Cache-Control','private, no-cache');res.setHeader('ETag',result.etag);
       if(result.notModified){res.writeHead(304);return res.end();}return send(res,200,result.data);
     }
     if(req.method==='GET'&&url.pathname==='/api/purchases.csv'){
-      const stream=purchaseHistory.csv(Object.fromEntries(url.searchParams),[...omitted].sort());
+      const stream=purchaseHistory.csv(Object.fromEntries(url.searchParams),[...omittedSet()].sort());
       try{for await(const chunk of stream){if(res.destroyed)break;if(!res.headersSent)res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="purchases.csv"','Cache-Control':'no-store'});if(!res.write(chunk))await new Promise(resolve=>{const done=()=>{res.off('drain',done);res.off('close',done);resolve();};res.once('drain',done);res.once('close',done);});}res.end();}catch(e){if(res.headersSent)res.destroy();else throw e;}return;
     }
-    if(req.method==='GET'&&url.pathname==='/api/sales')return send(res,200,{...salesView(salesRecords.filter(r=>!omitted.has(r.retainerId)&&!(marketCharacters.get(r.retainerId)?.parentIds||[]).some(id=>omitted.has(id))),characters,marketCharacters,catalogMap,worlds,url.searchParams),revision:exportRevision(omitted),source:salesPath(),updatedAt:salesUpdated,error:salesError,nameWarning:marketError});
+    if(req.method==='GET'&&url.pathname==='/api/sales')return send(res,200,{...salesView(salesRecords.filter(r=>!omittedSet().has(r.retainerId)&&!(marketCharacters.get(r.retainerId)?.parentIds||[]).some(id=>omittedSet().has(id))),characters,marketCharacters,catalogMap,worlds,url.searchParams),revision:exportRevision(omittedSet()),source:salesPath(),updatedAt:salesUpdated,error:salesError,nameWarning:marketError});
     if(req.method==='GET'&&url.pathname==='/api/currencies'){
       const p=url.searchParams,owner=p.get('owner')||'',q=(p.get('q')||'').normalize('NFKC').toLocaleLowerCase('ja');
-      const rows=currencyRows(savedSlots.filter(r=>!omitted.has(r.owner)),directory(),catalogMap).filter(r=>(!owner||r.owner===owner)&&(!q||(r.name+' '+r.ownerName+' '+r.world).normalize('NFKC').toLocaleLowerCase('ja').includes(q)||String(r.id)===q));
+      const rows=currencyRows(savedSlots.filter(r=>!omittedSet().has(r.owner)),directory(),catalogMap).filter(r=>(!owner||r.owner===owner)&&(!q||(r.name+' '+r.ownerName+' '+r.world).normalize('NFKC').toLocaleLowerCase('ja').includes(q)||String(r.id)===q));
       const pages=Math.max(1,Math.ceil(rows.length/60)),page=Math.max(1,Math.min(pages,Math.floor(Number(p.get('page')))||1));
-      return send(res,200,{items:rows.slice((page-1)*60,page*60),page,pages,total:rows.length,owners:directory(),revision:exportRevision(omitted),updatedAt:sourceUpdated});
+      return send(res,200,{items:rows.slice((page-1)*60,page*60),page,pages,total:rows.length,owners:directory(),revision:exportRevision(omittedSet()),updatedAt:sourceUpdated});
     }
     if(req.method==='GET'&&url.pathname==='/api/items'){
       const p=url.searchParams,view=p.get('view')||'inventory',list=state.lists.find(x=>x.id===p.get('list'));
       const currencyIds=new Set([1,80,...savedSlots.filter(isCurrencyRecord).map(r=>r.id)]);
-      const itemRecords=activeRecords.filter(r=>!currencyIds.has(r.id)&&!(['catalog','inventory'].includes(view)&&p.get('excludeArmoury')==='1'&&r.category===5)&&(view==='market'?r.category===9:!(['catalog','list'].includes(view)&&p.get('excludeMarket')==='1'&&r.category===9)));
+      const itemRecords=activeRecords().filter(r=>!currencyIds.has(r.id)&&!(['catalog','inventory'].includes(view)&&p.get('excludeArmoury')==='1'&&r.category===5)&&(view==='market'?r.category===9:!(['catalog','list'].includes(view)&&p.get('excludeMarket')==='1'&&r.category===9)));
       const character=p.get('character')||'',retainer=p.get('retainer')||'';const allowed=new Set(directory().filter(o=>!character||o.id===character||o.parentIds?.includes(character)).map(o=>o.id));
       const scoped=itemRecords.filter(r=>allowed.has(r.owner)&&(!retainer||r.owner===retainer));
       const totals=aggregate(scoped,p.get('owner')||'',view==='market'?'9':p.get('location')||'');
@@ -313,12 +348,12 @@ const server=http.createServer(async(req,res)=>{
       if(p.get('group')==='category')items.sort((a,b)=>(a.category||'').localeCompare(b.category||'','ja'));
       const pageSize=p.get('export')==='1'?500:60;
       const total=items.length, page=Math.max(1,Math.min(Number(p.get('page'))||1,Math.max(1,Math.ceil(total/pageSize))));
-      return send(res,200,{items:items.slice((page-1)*pageSize,page*pageSize).map(item=>{const locations=item.locations||[],names=[...new Set(locations.map(l=>characters.get(l.owner)?.world).filter(Boolean))];const price=marketPrices.item(item.id,''),tagged=(state.cashItems||[]).includes(item.id);return {...item,market:{region:price.region,total:marketValue(item,price.region,tagged,price.marketable),worlds:names.map(world=>{const p=marketPrices.item(item.id,world);return {...p,total:marketValue(item,p.local,tagged,p.marketable)};})}};}),page,pages:Math.max(1,Math.ceil(total/pageSize)),total,summary,listSummary,revision:exportRevision(omitted),listDayChange:list?moneySummary(visibleHistory(ledger,excludedGilKeys(url.searchParams),new Map([['list:'+list.id,list.pricing||'npc']])),'list:'+list.id).change:null});
+      return send(res,200,{items:items.slice((page-1)*pageSize,page*pageSize).map(item=>{const locations=item.locations||[],names=[...new Set(locations.map(l=>characters.get(l.owner)?.world).filter(Boolean))];const price=marketPrices.item(item.id,''),tagged=(state.cashItems||[]).includes(item.id);return {...item,market:{region:price.region,total:marketValue(item,price.region,tagged,price.marketable),worlds:names.map(world=>{const p=marketPrices.item(item.id,world);return {...p,total:marketValue(item,p.local,tagged,p.marketable)};})}};}),page,pages:Math.max(1,Math.ceil(total/pageSize)),total,summary,listSummary,revision:exportRevision(omittedSet()),listDayChange:list?moneySummary(visibleHistory(ledger,excludedGilKeys(url.searchParams),new Map([['list:'+list.id,list.pricing||'npc']])),'list:'+list.id).change:null});
     }
     if(req.method==='POST'){
       if(req.headers['x-app-token']!==token)return send(res,403,{error:'ページを再読み込みしてください。'});
       if(url.pathname==='/api/action'){const input=await body(req);const job=mutation.then(()=>action(input));mutation=job.catch(()=>{});return send(res,200,{state:await job,status:status()});}
-      if(url.pathname==='/api/market-items'){const input=await body(req);let selected;if(input.itemId){const id=Number(input.itemId);if(!catalogMap.has(id))throw new Error('アイテムが見つかりません。');selected=activeRecords.filter(r=>r.id===id);const names=[...new Set(selected.map(r=>characters.get(r.owner)?.world).filter(Boolean))];const result=await marketPrices.updateItems([id],names,worlds);await captureMoney();return send(res,200,result);}if(!characters.has(input.owner)||!Array.isArray(input.categories)||input.categories.some(c=>!Number.isInteger(c)))throw new Error('保管先の指定が不正です。');selected=activeRecords.filter(r=>r.owner===input.owner&&input.categories.includes(r.category));const result=await marketPrices.updateItems(selected.map(r=>r.id),[characters.get(input.owner).world],worlds);await captureMoney();return send(res,200,result);}
+      if(url.pathname==='/api/market-items'){const input=await body(req);let selected;if(input.itemId){const id=Number(input.itemId);if(!catalogMap.has(id))throw new Error('アイテムが見つかりません。');selected=activeRecords().filter(r=>r.id===id);const names=[...new Set(selected.map(r=>characters.get(r.owner)?.world).filter(Boolean))];const result=await marketPrices.updateItems([id],names,worlds);await captureMoney();return send(res,200,result);}if(!characters.has(input.owner)||!Array.isArray(input.categories)||input.categories.some(c=>!Number.isInteger(c)))throw new Error('保管先の指定が不正です。');selected=activeRecords().filter(r=>r.owner===input.owner&&input.categories.includes(r.category));const result=await marketPrices.updateItems(selected.map(r=>r.id),[characters.get(input.owner).world],worlds);await captureMoney();return send(res,200,result);}
       if(url.pathname==='/api/market-update'){marketPrices.start(catalogMap,records,directory(),worlds);return send(res,202,marketPrices.status());}
       if(url.pathname==='/api/refresh'){await refresh(true);return send(res,200,status());}
       if(url.pathname==='/api/lodestone-refresh'){refreshLodestone().catch(()=>{});return send(res,202,status());}

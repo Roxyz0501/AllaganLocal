@@ -26,7 +26,7 @@ document.addEventListener('storage-will-navigate',saveHistory);document.addEvent
 async function restoreNavigation(saved){
  if(!saved?.allagan)return;restoringHistory=true;request++;
  try{if(!['catalog','inventory','market','favorites','list','storage','characters','companies','sales','purchases','money','currencies'].includes(saved.view))throw new Error('保存された画面は利用できません');if(saved.view==='list'&&!state.lists.some(l=>l.id===saved.listId))throw new Error('マイリストが見つかりません');view=saved.view;listId=saved.listId;page=saved.page;addingTo=saved.addingTo;
- renderNav();renderStatus();for(const [id,value] of Object.entries(saved.fields||{})){if(!$(id))continue;if($(id).type==='checkbox')$(id).checked=value;else {if($(id).tagName==='SELECT'&&value&&!Array.from($(id).options).some(o=>o.value===value))$(id).add(new Option(value,value));$(id).value=value;}}
+ renderNav();renderStatus();for(const [id,value] of Object.entries(saved.fields||{})){if(!$(id))continue;if($(id).type==='checkbox')$(id).checked=value;else {if(id==='moneyPeriod'&&!Array.from($(id).options).some(o=>o.value===value)){$(id).value='7';continue;}if($(id).tagName==='SELECT'&&value&&!Array.from($(id).options).some(o=>o.value===value))$(id).add(new Option(value,value));$(id).value=value;}}
  if(['storage','characters','companies'].includes(view)&&saved.storage)await restoreStorageNavigation(saved.storage);else if(view==='purchases')await restorePurchases(saved.purchases);else if(view==='sales')await restoreSalesNavigation(saved.sales);else await load();
  }finally{restoringHistory=false;}
 }

@@ -743,5 +743,10 @@
   "記録時のジョブ": "Job lors du relevé",
   "プレイ時間（時・分）": "Temps de jeu (heures et minutes)",
   "メインクエスト": "Quête de l’épopée",
-  "初回記録": "Premier relevé"
+  "初回記録": "Premier relevé",
+  "3日": "3 jours",
+  "7日": "7 jours",
+  "30日": "30 jours",
+  "90日": "90 jours",
+  "1年": "1 an"
 }

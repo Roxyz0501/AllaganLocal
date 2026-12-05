@@ -20,6 +20,11 @@ export function historyOrigins(view,ledger,owners,omitted,key,metric='count',cha
    add(p.at,id,itemMode?'保管場所の記録なし':type==='retainer'?'リテイナー所持金':type==='fc'?'FCチェスト':type==='points'?'FCポイント':'キャラクター所持金',a==null||b==null?null:b-a,itemMode?s.label:'',itemMode&&before.value!=null&&after.value!=null?after.value-before.value:null);
   });
  }
- const days=(view.days||[]).map(day=>{const rows=new Map();for(const [at,origins] of events){if(japanDay(new Date(at))!==day.date)continue;for(const o of origins){const id=o.owner+'|'+o.place+'|'+o.itemName,old=rows.get(id);rows.set(id,{...o,delta:(old?.delta||0)+o.delta,quantityDelta:o.quantityDelta==null||(old&&old.quantityDelta==null)?null:(old?.quantityDelta||0)+o.quantityDelta});}}return {...day,origins:[...rows.values()].filter(o=>o.delta!==0)};});
+ const byDay=new Map();
+ for(const [at,origins] of events){
+  const day=japanDay(new Date(at));if(!byDay.has(day))byDay.set(day,new Map());const rows=byDay.get(day);
+  for(const o of origins){const id=JSON.stringify([o.owner,o.place,o.itemName]),old=rows.get(id);rows.set(id,{...o,delta:(old?.delta||0)+o.delta,quantityDelta:o.quantityDelta==null||(old&&old.quantityDelta==null)?null:(old?.quantityDelta||0)+o.quantityDelta});}
+ }
+ const days=view.days.map(day=>({...day,origins:[...(byDay.get(day.date)?.values()||[])].filter(o=>o.delta!==0)}));
  return {...view,days,changes:view.changes.map(p=>({...p,origins:events.get(p.at)||[]}))};
 }

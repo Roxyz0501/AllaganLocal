@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {DailyHistory} from '../daily-history.mjs';
+import {recordMoney,scopedItems,itemMetricLedger,moneyView} from '../ledger.mjs';
+import {historyOrigins} from '../history-origins.mjs';
+
+test('a two-item transfer preserves family count and price and attributes both signed legs',async()=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'allagan-transfer-'));
+ try{
+  const store=new DailyHistory(path.join(dir,'legacy.json'));
+  let ledger={version:1,series:{}};
+  for(const [at,player,retainer] of [['2026-12-01T14:59:00Z',5,1],['2026-12-01T15:01:00Z',3,3]]){
+   const locations=[{owner:'111',category:1,value:player},{owner:'333',category:4,value:retainer}].map(l=>({...l,price:10*l.value}));
+   const snapshot={label:'素材',locations,value:player+retainer,price:60};
+   const observations=[{key:'item-owner:111:5',...snapshot},{key:'item-owner:111:all',...snapshot},
+    {key:'item-owner:222:5',label:'素材',value:4,price:40},...Array.from({length:100},(_,id)=>({key:'item:'+id,label:'other',value:1}))];
+   const next=recordMoney(ledger,observations,new Date(at));ledger=next.ledger;await store.append(next.patches,ledger.startedAt);
+  }
+  const range={from:'2026-12-01',to:'2026-12-02',patterns:['item-owner:111:5']};
+  const scoped=await store.read(range);
+  assert.equal(store.metrics.reads,2);
+  const view=(data,char,metric)=>moneyView(itemMetricLedger(scopedItems(data,char,new Set(),'item:5'),metric),'item:5',range.to,range.from,range.to);
+  for(const [metric,expected] of [['count',6],['price',60]]){
+   const row=view(scoped,'111',metric);assert.equal(row.value,expected);assert.equal(row.change,0);
+   const detail=historyOrigins(row,scoped,[],new Set(),'item:5',metric,'111');
+   assert.deepEqual(detail.days[0].origins.map(o=>[o.owner,o.quantityDelta]),[['111',-2],['333',2]]);
+  }
+  assert.equal((await store.read(range)),scoped);assert.equal(store.metrics.reads,2);
+  const all=await store.read({...range,patterns:['item-owner:111:5','item-owner:222:5']});
+  assert.equal(view(all,'','count').value,10);assert.equal(view(all,'','count').change,0);
+  await store.close();
+ } finally{await rm(dir,{recursive:true,force:true});}
+});
