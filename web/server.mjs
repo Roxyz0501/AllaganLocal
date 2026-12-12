@@ -55,33 +55,81 @@ const dailyHistory=new DailyHistory(ledgerPath);let ledgerReady=false;
 try{ledger=await dailyHistory.load({latestOnly:true});ledgerReady=true;}catch{ledgerError='金額履歴を読み込めません。元ファイルを保持し、追記を停止しています。';}
 let moneyQueue=Promise.resolve(),moneyStamp='',moneyState,pendingMoney;
 let moneyRunning=false,moneyRequested=false;function captureMoney(){moneyRequested=true;if(moneyRunning)return moneyQueue;moneyRunning=true;const job=(async()=>{try{do{moneyRequested=false;await captureMoneyNow();}while(moneyRequested);}finally{moneyRunning=false;}})();moneyQueue=job;return job;}
-function commitMoney(next,stamp,capturedState){ledger=next.ledger;const yesterday=previousDay(japanDay());for(const s of Object.values(ledger.series)){s.changes=s.changes.slice(-1);for(const day of Object.keys(s.days))if(day<yesterday)delete s.days[day];}moneyStamp=stamp;moneyState=capturedState;ledgerError='';pendingMoney=null;historyFiles.invalidate();}
+// Index the existing ledger once, then advance only the series that were committed.
+const ownersByItem=new Map(),priorItemsByOwner=new Map(),historyLabels=new Map();
+const seriesVersions=new Map(),familyVersions=new Map();
+let historyRevision=0,retainedSince='';
+function indexSeries(key,label){
+ if(key.startsWith('item-owner:')){
+  const [,owner,id]=key.split(':');
+  if(!ownersByItem.has(id))ownersByItem.set(id,new Set());
+  ownersByItem.get(id).add(owner);
+  if(id!=='all'){
+   if(!priorItemsByOwner.has(owner))priorItemsByOwner.set(owner,new Set());
+   priorItemsByOwner.get(owner).add(Number(id));
+  }
+ }else if(/^(character|retainer|fc|points|list):/.test(key)&&historyLabels.get(key)!==label){
+  historyLabels.set(key,label);
+ }
+}
+for(const [key,series] of Object.entries(ledger.series))indexSeries(key,series.label);
+function commitMoney(next,stamp,capturedState){
+ ledger=next.ledger;
+ const yesterday=previousDay(japanDay());
+ historyRevision++;
+ for(const {key,label} of next.patches){
+  indexSeries(key,label);
+  const kind=key.split(':',1)[0];
+  familyVersions.set(kind,historyRevision);
+  if(kind==='item-owner'||kind==='list')seriesVersions.set(key,historyRevision);
+  const series=ledger.series[key];
+  series.changes=series.changes.slice(-1);
+ }
+ // A new day also ages out series that did not receive a patch.
+ if(retainedSince!==yesterday){
+  for(const series of Object.values(ledger.series)){
+   for(const day of Object.keys(series.days))if(day<yesterday)delete series.days[day];
+  }
+  retainedSince=yesterday;
+ }
+ moneyStamp=stamp;moneyState=capturedState;ledgerError='';pendingMoney=null;historyFiles.invalidate();
+}
 async function captureMoneyNow(){
  if(!ledgerReady||dailyHistory.failures>=3||!savedSlots.length)return;
  if(pendingMoney){const {next,stamp,capturedState}=pendingMoney;try{await dailyHistory.append(next.patches,next.ledger.startedAt);commitMoney(next,stamp,capturedState);}catch(e){ledgerError=e.message;}return;}
- const stamp=sourceStamp+charactersStamp+(catalog.updatedAt||'')+japanDay()+marketPrices.status().updatedAt+getPortrait.revision();if(stamp===moneyStamp&&moneyState===state)return;
+ const stamp=JSON.stringify([inventoryHash,charactersStamp,catalog.updatedAt,japanDay(),marketPrices.status().updatedAt]);if(stamp===moneyStamp&&moneyState===state)return;
  const owners=ownerDirectory(savedSlots,characters,state.owners),all=aggregate(records),observations=owners.filter(o=>['キャラクター','FC'].includes(o.type)).map(o=>({key:(o.type==='FC'?'fc:':o.type==='リテイナー'?'retainer:':'character:')+o.id,label:o.name+' @ '+o.world,value:o.type==='FC'?o.gil:o.totalGil,personal:o.gil,retainers:o.type==='FC'?null:o.retainerGil}));
  for(const o of owners.filter(o=>o.type==='リテイナー'))observations.push({key:'retainer:'+o.id,label:o.name+' / '+(o.parentNames?.join('・')||'所有者不明')+' @ '+(o.world||''),value:o.gil,personal:null,retainers:o.gil});
  for(const o of owners.filter(o=>o.type==='FC'))observations.push({key:'points:'+o.id,label:o.name+' @ '+o.world,value:o.points,personal:null,retainers:null});
  const currencyIds=new Set([1,80,...savedSlots.filter(isCurrencyRecord).map(r=>r.id)]);
  let itemCount=0,itemPrice=0,unknownItemPrices=0;
  const cashTags=new Set(state.cashItems||[]),ownerMap=new Map(owners.map(o=>[o.id,o])),marketValues=new Map();
+ const globalMarket=new Map();
+
  for(const r of records){if(currencyIds.has(r.id))continue;const key=r.owner+':'+r.id,v=marketValues.get(key)||{value:0,unknown:0};if(!cashTags.has(r.id)&&r.category!==5){const p=marketPrices.item(r.id,ownerMap.get(r.owner)?.world||''),q=p.local?.[r.hq?'hq':'nq'];if(q)v.value+=q.price*r.quantity;else if(p.marketable!==false)v.unknown+=r.quantity;}marketValues.set(key,v);}
- const marketAmount=(id,scope)=>{let value=0,unknown=0;for(const owner of scope){const v=marketValues.get(owner+':'+id);if(v){value+=v.value;unknown+=v.unknown;}}return value;};
+ for(const [key,amount] of marketValues){
+  const id=Number(key.slice(key.lastIndexOf(':')+1));
+  const total=globalMarket.get(id)||{value:0,unknown:0};
+  total.value+=amount.value;
+  total.unknown+=amount.unknown;
+  globalMarket.set(id,total);
+ }
+ const marketAmount=(id,scope)=>{let value=0;for(const owner of scope)value+=marketValues.get(owner+':'+id)?.value||0;return value;};
  const marketMissing=(id,scope)=>[...scope].reduce((n,owner)=>n+(marketValues.get(owner+':'+id)?.unknown||0),0);
  const historyIds=new Set([...all.keys(),...Object.keys(ledger.series).filter(k=>k.startsWith('item:')).map(k=>Number(k.slice(5)))]);
- for(const id of historyIds){if(currencyIds.has(id))continue;const quantity=all.get(id)?.quantity||0,entry=catalogMap.get(id),price=quantity===0?0:entry?.sell==null?null:quantity*entry.sell;itemCount+=quantity;if(price==null)unknownItemPrices++;else itemPrice+=price;observations.push({key:'item:'+id,label:entry?.name||`アイテム #${id}`,value:quantity,price,cash:cashTags.has(id)?price:0,market:marketAmount(id,owners.map(o=>o.id)),marketUnknown:marketMissing(id,owners.map(o=>o.id)),personal:null,retainers:null});}
+ for(const id of historyIds){if(currencyIds.has(id))continue;const quantity=all.get(id)?.quantity||0,entry=catalogMap.get(id),price=quantity===0?0:entry?.sell==null?null:quantity*entry.sell;itemCount+=quantity;if(price==null)unknownItemPrices++;else itemPrice+=price;observations.push({key:'item:'+id,label:entry?.name||`アイテム #${id}`,value:quantity,price,cash:cashTags.has(id)?price:0,market:globalMarket.get(id)?.value||0,marketUnknown:globalMarket.get(id)?.unknown||0,personal:null,retainers:null});}
  const locationItems=new Map();for(const r of records){if(currencyIds.has(r.id))continue;const key=r.owner+':'+r.id;if(!locationItems.has(key))locationItems.set(key,new Map());const places=locationItems.get(key),l=places.get(r.category)||{owner:r.owner,category:r.category,value:0,price:0,cash:0,market:0};l.value+=r.quantity;const sell=catalogMap.get(r.id)?.sell;if(sell==null)l.price=null;else if(l.price!=null)l.price+=sell*r.quantity;if(cashTags.has(r.id))l.cash=l.price;else if(r.category!==5){const q=marketPrices.item(r.id,ownerMap.get(r.owner)?.world||'').local?.[r.hq?'hq':'nq'];if(q)l.market+=q.price*r.quantity;}places.set(r.category,l);}
  for(const owner of owners.filter(o=>o.type==='キャラクター'||o.type==='FC')){
   const ids=new Set([owner.id,...owners.filter(o=>o.type==='リテイナー'&&o.parentIds?.includes(owner.id)).map(o=>o.id)]),counts=aggregate(records.filter(r=>ids.has(r.owner)&&!currencyIds.has(r.id)));
-  const prefix='item-owner:'+owner.id+':',prior=Object.keys(ledger.series).filter(k=>k.startsWith(prefix)).map(k=>k.slice(prefix.length));
+  const prefix='item-owner:'+owner.id+':',prior=priorItemsByOwner.get(owner.id)||[];
+  const firstObservation=observations.length;
   let count=0,total=0,unknown=false;
-  for(const id of new Set([...counts.keys(),...prior.filter(k=>k!=='all').map(Number)])){
+  for(const id of new Set([...counts.keys(),...prior])){
    const quantity=counts.get(id)?.quantity||0,entry=catalogMap.get(id),price=quantity===0?0:entry?.sell==null?null:quantity*entry.sell;
    count+=quantity;if(price==null)unknown=true;else total+=price;
    observations.push({locations:[...ids].flatMap(owner=>[...(locationItems.get(owner+':'+id)?.values()||[])]),key:prefix+id,label:entry?.name||`アイテム #${id}`,value:quantity,price,cash:cashTags.has(id)?price:0,market:marketAmount(id,ids),marketUnknown:marketMissing(id,ids),personal:null,retainers:null});
   }
-  const marketPoints=observations.filter(p=>p.key.startsWith(prefix)&&p.key!==prefix+'all'),marketTotal=marketPoints.some(p=>p.market==null)?null:marketPoints.reduce((n,p)=>n+p.market,0);
+  const marketPoints=observations.slice(firstObservation),marketTotal=marketPoints.some(p=>p.market==null)?null:marketPoints.reduce((n,p)=>n+p.market,0);
   const combined=new Map();for(const p of marketPoints)for(const l of p.locations){const k=l.owner+':'+l.category,a=combined.get(k)||{owner:l.owner,category:l.category,value:0,price:0,cash:0,market:0};for(const f of ['value','price','cash','market'])a[f]=a[f]==null||l[f]==null?null:a[f]+l[f];combined.set(k,a);}observations.push({locations:[...combined.values()],key:prefix+'all',label:'全アイテム',value:count,price:unknown?null:total,cash:marketPoints.some(p=>p.cash==null)?null:marketPoints.reduce((n,p)=>n+p.cash,0),market:marketTotal,marketUnknown:marketPoints.reduce((n,p)=>n+(p.marketUnknown||0),0),personal:null,retainers:null});
  }
  for(const o of withOwnerAssets(withCashItems(owners,records,catalogMap,state.cashItems||[]),records,catalogMap,state.cashItems||[],marketPrices)){
@@ -92,7 +140,10 @@ async function captureMoneyNow(){
  observations.push({key:'all:items',label:'全アイテム',value:itemCount,price:unknownItemPrices?null:itemPrice,personal:null,retainers:null});
  const listInventory=all;
  for(const list of state.lists){const valued=list.items.filter(i=>!currencyIds.has(i.id)).map(i=>valueItem(applyExclusions({...catalogMap.get(i.id),...i,...(listInventory.get(i.id)||{quantity:0,locations:[]})},i.excludedLocations)));const summary=summarize(valued),byOwner={},byPlace={};for(const item of valued)for(const l of item.locations||[]){if(l.excluded)continue;const placeKey=l.owner+':'+l.category+':'+item.id,z=byPlace[placeKey]||(byPlace[placeKey]={market:0,itemId:item.id,itemName:item.name||`アイテム #${item.id}`,owner:l.owner,category:l.category,quantity:0,value:0});z.quantity+=l.quantity;const mv=marketValue({...l,locations:[l]},marketPrices.item(item.id,'').region,cashTags.has(item.id),marketPrices.item(item.id,'').marketable).value;z.market+=mv;if(l.quantity&&item.sell==null)z.value=null;else if(z.value!=null)z.value+=l.quantity*(item.sell||0);const a=byOwner[l.owner]||(byOwner[l.owner]={value:0,quantity:0,market:0});a.quantity+=l.quantity;a.market+=mv;if(l.quantity&&item.sell==null)a.value=null;else if(a.value!=null)a.value+=l.quantity*(item.sell||0);}observations.push({locations:Object.values(byPlace),owners:byOwner,key:'list:'+list.id,label:list.name,quantity:summary.quantity,value:summary.unknownPrices?null:summary.sellTotal,personal:null,retainers:null});}
- const next=recordMoney(ledger,observations);if(next.changed){pendingMoney={next,stamp,capturedState:state};try{await dailyHistory.append(next.patches,next.ledger.startedAt);commitMoney(next,stamp,pendingMoney.capturedState);}catch{ledgerError='金額履歴を保存できません。保存先を確認してください。';}}
+ const next=recordMoney(ledger,observations);
+ if(!next.changed){moneyStamp=stamp;moneyState=state;return;}
+ pendingMoney={next,stamp,capturedState:state};
+ try{await dailyHistory.append(next.patches,next.ledger.startedAt);commitMoney(next,stamp,pendingMoney.capturedState);}catch{ledgerError='金額履歴を保存できません。保存先を確認してください。';}
 }
 
 function assetDayChanges(o){
@@ -110,11 +161,21 @@ let state;
 const validateState=s=>{if(!Array.isArray(s.lists)||!Array.isArray(s.favorites))throw new Error('保存形式が不正です');};
 try{const loaded=await loadSettings(statePath,validateState);if(!loaded){const e=new Error();e.code='ENOENT';throw e;}state=loaded.value;}
 catch(e){if(e.code!=='ENOENT')throw new Error(`state.jsonを読み込めません。元ファイルを保持しました: ${e.message}`);state={source:defaultSource,lists:[{id:randomUUID(),name:'マイリスト',items:[]}],favorites:[],owners:{}};}
-let catalog={items:[]},catalogMap=new Map(),records=[],savedSlots=[],sourceStamp='',sourceUpdated=null,sourceError='',lastRead=null;
+let catalog={items:[]},catalogMap=new Map(),records=[],savedSlots=[],sourceStamp='',inventoryHash='',sourceUpdated=null,sourceError='',lastRead=null;
 let catalogJob={running:false,message:''},refreshing=false,closing=false;
-let characters=new Map(),charactersStamp='',charactersError='',worlds={};
+let characters=new Map(),charactersFileStamp='',charactersStamp='',charactersError='',worlds={};
 try{worlds=JSON.parse(await readFile(path.join(process.env.ALLAGAN_CATALOG_DIR||data,'worlds.json'),'utf8'));}catch{}
-const exportRevision=(omitted)=>createHash('sha256').update(JSON.stringify([sourceStamp,charactersStamp,catalog.updatedAt,state,marketPrices.status().updatedAt,marketPrices.status().revision,salesStamp,marketStamp,[...omitted].sort()])).digest('hex');
+const exportRevision=(omitted)=>createHash('sha256').update(JSON.stringify([state.source,inventoryHash,charactersStamp,catalog.updatedAt,state,marketPrices.status().updatedAt,marketPrices.status().revision,salesStamp,marketStamp,[...omitted].sort()])).digest('hex');
+function hashValue(value){return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
+const instanceId=randomUUID();
+function notModified(req,res,revision){
+ const etag='"'+hashValue([instanceId,req.url,revision])+'"';
+ res.setHeader('ETag',etag);
+ if(req.headers['if-none-match']!==etag)return false;
+ res.writeHead(304,{'Cache-Control':'private, no-cache'});
+ res.end();
+ return true;
+}
 const token=randomUUID();const port=Number(process.env.PORT||47831);
 let salesRecords=[],salesStamp='',salesUpdated=null,salesError='',marketCharacters=new Map(),marketStamp='',marketError='';
 function salesPath(){return process.env.ALLAGAN_SALES_SOURCE||path.join(path.dirname(path.dirname(state.source)),'AllaganMarket','SoldItems.csv');}
@@ -129,22 +190,36 @@ async function refreshSales(){
 }
 async function loadCharacters(){
   const configPath=path.join(path.dirname(path.dirname(state.source)),path.basename(path.dirname(state.source))+'.json');
-  try{const info=await stat(configPath);const stamp=`${configPath}:${info.mtimeMs}:${info.size}`;if(stamp===charactersStamp){charactersError='';return;}if(info.size>100*1024*1024)throw new Error('設定ファイルが100MBを超えています。');const next=parseCharacters(await readFile(configPath,'utf8'),worlds);characters=next;charactersStamp=stamp;charactersError='';}
+  try{const info=await stat(configPath);const stamp=`${configPath}:${info.mtimeMs}:${info.size}`;if(stamp===charactersFileStamp){charactersError='';return;}if(info.size>100*1024*1024)throw new Error('設定ファイルが100MBを超えています。');const next=parseCharacters(await readFile(configPath,'utf8'),worlds);const content=hashValue([...next]);
+    if(content!==charactersStamp){characters=next;charactersStamp=content;}
+    charactersFileStamp=stamp;charactersError='';}
   catch(e){charactersError=e.code==='ENOENT'?'キャラクター設定が見つからないため、保管者IDで表示しています。':`保管者名の読込: ${e.message}`;}
 }
 async function loadCatalog(){try{catalog=JSON.parse(await readFile(path.join(process.env.ALLAGAN_CATALOG_DIR||data,'catalog.json'),'utf8'));catalogMap=new Map(catalog.items.map(x=>[x.id,x]));}catch(e){if(e.code!=='ENOENT')console.error('Catalog:',e.message);}}
 async function refresh(force=false){
   if(closing||refreshing)return;refreshing=true;
   try{
+    const previousCharacters=characters;
     await loadCharacters();
     await refreshSales();
     const before=await stat(state.source);const stamp=`${state.source}:${before.mtimeMs}:${before.size}`;
-    if(!force&&stamp===sourceStamp){sourceError='';await captureMoney();return;}
+    if(!force&&stamp===sourceStamp){
+     sourceError='';
+     if(characters!==previousCharacters)await trackActivity();
+     await captureMoney();return;
+    }
     if(before.size>100*1024*1024)throw new Error('CSVが100MBを超えています。');
     const text=await readFile(state.source,'utf8');const after=await stat(state.source);
     if(before.mtimeMs!==after.mtimeMs||before.size!==after.size)throw new Error('Allagan Toolsが保存中です。次回の読込を待っています。');
+    const hash=createHash('sha256').update(text).digest('hex');
+    if(hash===inventoryHash){
+     sourceStamp=stamp;sourceUpdated=after.mtime.toISOString();sourceError='';
+     if(characters!==previousCharacters)await trackActivity();
+     await captureMoney();
+     return;
+    }
     const snapshot=parseInventory(text,true),next=snapshot.filter(r=>r.id&&r.quantity);if(!next.length)throw new Error('保存データが空です。最後に読み込めた内容を表示します。');
-    records=next;savedSlots=snapshot;sourceStamp=stamp;sourceUpdated=after.mtime.toISOString();lastRead=new Date().toISOString();sourceError='';await trackActivity();await captureMoney();
+    records=next;savedSlots=snapshot;inventoryHash=hash;sourceStamp=stamp;sourceUpdated=after.mtime.toISOString();lastRead=new Date().toISOString();sourceError='';await trackActivity();await captureMoney();
   }catch(e){sourceError=e.code==='ENOENT'?'保存ファイルが見つかりません。接続設定を確認してください。':e.message;}
   finally{refreshing=false;}
 }
@@ -161,7 +236,14 @@ function excludedGilKeys(params){
 }
 let lodestoneJob={running:false,done:0,total:0};
 async function refreshLodestone(){if(lodestoneJob.running)return;const owners=directory().filter(o=>['キャラクター','FC'].includes(o.type));lodestoneJob={running:true,done:0,total:owners.length};let index=0;try{await Promise.all(Array.from({length:2},async()=>{while(index<owners.length){const o=owners[index++];try{await getPortrait(o,true);await jobs.refresh(o);}finally{lodestoneJob.done++;}}}));await captureMoney();}finally{lodestoneJob.running=false;}}
-function status(){return {persistenceError:settingsWriter.error||ledgerError,refreshSeconds:state.refreshSeconds||60,lodestone:lodestoneJob,market:marketPrices.status(),source:state.source,sourceUpdated,lastRead,sourceError,charactersError,charactersStamp:charactersStamp+':portraits:'+getPortrait.revision()+':market:'+marketPrices.status().revision+':jobs:'+jobs.revision(),records:records.length,owners:[...new Set(records.map(x=>x.owner))].map(id=>({id,...characters.get(id),name:state.owners[id]||characters.get(id)?.name||`保管者 · ${id.slice(-6)}`})),categories,catalogItems:catalog.items.length,catalogUpdated:catalog.updatedAt||null,catalogJob};}
+function statusInfo(){
+ const exclusions=hashValue([...excludedGilKeys(new URLSearchParams())].sort());
+ return {day:japanDay(),inventoryHash,historyRevision,exclusions,aliases:hashValue(state.owners),
+  persistenceError:settingsWriter.error||ledgerError,refreshSeconds:state.refreshSeconds||60,lodestone:lodestoneJob,market:marketPrices.status(),source:state.source,sourceUpdated,lastRead,sourceError,charactersError,charactersStamp:charactersStamp+':portraits:'+getPortrait.revision()+':market:'+marketPrices.status().revision+':jobs:'+jobs.revision(),records:records.length,categories,catalogItems:catalog.items.length,catalogUpdated:catalog.updatedAt||null,catalogJob};
+}
+function status(info=statusInfo()){
+ return {...info,owners:[...new Set(records.map(x=>x.owner))].map(id=>({id,...characters.get(id),name:state.owners[id]||characters.get(id)?.name||`保管者 · ${id.slice(-6)}`}))};
+}
 function send(res,code,body){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(body));}
 async function body(req){let size=0,parts=[];for await(const chunk of req){size+=chunk.length;if(size>1024*1024)throw new Error('リクエストが大きすぎます');parts.push(chunk);}return JSON.parse(Buffer.concat(parts).toString('utf8'));}
 function validName(value){if(typeof value!=='string'||!value.trim()||value.trim().length>80)throw new Error('名前は1〜80文字で入力してください。');return value.trim();}
@@ -251,24 +333,38 @@ const server=http.createServer(async(req,res)=>{
       return res.end('(()=>{try{const settings='+JSON.stringify(settings)+';for(const [key,value] of Object.entries(settings)){if(localStorage.getItem(key)===null)localStorage.setItem(key,value);}}catch{}})();');
     }
     if(req.method==='GET'&&url.pathname==='/api/history-files')return send(res,200,await historyFiles.read(url.searchParams.get('refresh')==='1'));
-    if(req.method==='GET'&&url.pathname==='/api/health')return send(res,200,{app:'allagan-local',version:'1.3.0.11',pid:process.pid,control:true});
+    if(req.method==='GET'&&url.pathname==='/api/health')return send(res,200,{app:'allagan-local',version:'1.3.0.12',pid:process.pid,control:true});
     if(req.method==='GET'&&url.pathname==='/api/bootstrap')return send(res,200,{token,state,status:status()});
-    if(req.method==='GET'&&url.pathname==='/api/status')return send(res,200,status());
+    if(req.method==='GET'&&url.pathname==='/api/status'){
+     const info=statusInfo();
+     if(notModified(req,res,info))return;
+     return send(res,200,status(info));
+    }
     if(req.method==='GET'&&url.pathname==='/api/money-history'){const day=url.searchParams.get('day')||japanDay(),from=url.searchParams.get('from')||'',to=url.searchParams.get('to')||'';if(!validHistoryDate(day)||(from&&!validHistoryDate(from))||(to&&!validHistoryDate(to))||(from&&from>(to||day)))return send(res,400,{error:'日付が不正です。'});const params=url.searchParams,selectedKey=params.get('key')||'all:gil',metric=params.get('metric')||'count',character=params.get('character')||'';
      const itemScope=selectedKey==='all:items'||selectedKey.startsWith('item:'),listScope=selectedKey==='all:lists'||selectedKey.startsWith('list:');
      const summary=params.get('summary')==='1',excluded=excludedKeys(),omitted=omittedSet();
      if(itemScope&&((character&&!/^\d+$/.test(character))||(selectedKey!=='all:items'&&!/^item:\d+$/.test(selectedKey))))return send(res,400,{error:'Invalid history target'});
      const family=selectedKey==='all:retainers'||selectedKey.startsWith('retainer:')?'retainer':selectedKey==='all:points'||selectedKey.startsWith('points:')?'points':'gil';
      const itemId=selectedKey==='all:items'?'all':selectedKey.slice(5);
-     const ownerIds=character?[character]:[...new Set(Object.keys(ledger.series).filter(key=>key.startsWith('item-owner:')&&key.endsWith(':'+itemId)).map(key=>key.split(':')[1]))];
-     const targeted=itemScope&&(summary||itemId!=='all')&&ownerIds.length;
-     const patterns=targeted?ownerIds.filter(id=>!omitted.has(id)).map(id=>'item-owner:'+id+':'+itemId):itemScope?['item-owner:'+(character||'*')+':'+(selectedKey==='all:items'?(summary?'all':'*'):selectedKey.slice(5))]:listScope?['list:*']:family==='gil'?['character:*','fc:*','retainer:*']:[family+':*'];
+     const ownerIds=character?[character]:[...(ownersByItem.get(itemId)||[])];
+     const patterns=itemScope?ownerIds.filter(id=>!omitted.has(id)).map(id=>'item-owner:'+id+':'+itemId):listScope?['list:*']:family==='gil'?['character:*','fc:*','retainer:*']:[family+':*'];
+     const owners=directory();
+     const characterList=owners.filter(o=>o.type==='キャラクター'&&!omitted.has(o.id)).map(o=>({id:o.id,name:o.name,world:o.world}));
+     const version=itemScope
+      ?itemId==='all'?familyVersions.get('item-owner'):patterns.map(k=>[k,seriesVersions.get(k)])
+      :patterns.map(p=>familyVersions.get(p.split(':',1)[0]));
+     const prices=listScope?state.lists.map(l=>[l.id,l.name,l.pricing]):null;
+     if(!pendingMoney&&notModified(req,res,[version,japanDay(),charactersStamp,characterList,state.owners,[...excluded].sort(),catalog.updatedAt,ledgerError,prices]))return;
      const cancellation=new AbortController();res.once('close',()=>cancellation.abort());
      const history=await dailyHistory.read({from:previousDay(from||day),to:to||day,patterns,signal:cancellation.signal});
      const pricing=new Map(state.lists.map(l=>['list:'+l.id,metric==='market'?'market':metric==='price'?'npc':l.pricing||'npc']));
      const totals=itemScope?itemMetricLedger(scopedItems(history,character,omitted,selectedKey),metric):withMoneyTotals(listScope?listMetricLedger(visibleHistory(history,excluded,pricing),metric):visibleHistory(history,excluded),excluded);
-     const owners=directory(),view=moneyView(totals,selectedKey,day,from,to);
-     const result=summary?view:historyOrigins(view,history,owners,omitted,selectedKey,metric,character,pricing);
+     const view=moneyView(totals,selectedKey,day,from,to);
+     // Aggregate rows determine totals. Only actual item changes (and their baselines) explain origins.
+     const detail=!summary&&selectedKey==='all:items'?await dailyHistory.read({
+      from:from||day,to:to||day,patterns:['item-owner:'+(character||'*')+':[0-9]*'],changesOnly:true,signal:cancellation.signal
+     }):history;
+     const result=summary?view:historyOrigins(view,detail,owners,omitted,selectedKey,metric,character,pricing);
      // The browser only needs the scalar amounts. Owner/slot snapshots stay on the server.
      function amounts(a){if(!a)return null;const {value,personal,retainers,missing,total,marketUnknown}=a;return {value,personal,retainers,missing,total,marketUnknown};}
      for(const rows of [result.days,result.changes])for(const row of rows)row.amounts=amounts(row.amounts);
@@ -278,7 +374,7 @@ const server=http.createServer(async(req,res)=>{
      else{
       const prefix=listScope?'list:':family==='gil'?null:family+':';
       const allowed=key=>prefix?key.startsWith(prefix):key.startsWith('character:')||key.startsWith('fc:');
-      for(const [key,series] of Object.entries(ledger.series))if(allowed(key))addLabel(key,series.label);
+      for(const [key,label] of historyLabels)if(allowed(key))addLabel(key,label);
       if(listScope)for(const list of state.lists)addLabel('list:'+list.id,list.name);
       for(const [key,series] of Object.entries(totals.series)){
        const total=listScope?key==='all:lists':family==='gil'?['all:gil','all:fc','all:characters'].includes(key):key==='all:'+(family==='retainer'?'retainers':family);
@@ -287,7 +383,7 @@ const server=http.createServer(async(req,res)=>{
      }
      const entities=Array.from(labels,([key,label])=>({key,label}));
      if(!result.label)result.label=labels.get(selectedKey)||selectedKey;
-     return send(res,200,{...result,amounts:amounts(result.amounts),pricing:pricing.get(selectedKey)||(metric==='market'?'market':'npc'),characters:owners.filter(o=>o.type==='キャラクター'&&!omitted.has(o.id)).map(o=>({id:o.id,name:o.name,world:o.world})),entities,today:japanDay(),error:ledgerError});}
+     return send(res,200,{...result,amounts:amounts(result.amounts),pricing:pricing.get(selectedKey)||(metric==='market'?'market':'npc'),characters:characterList,entities,today:japanDay(),error:ledgerError});}
     if(req.method==='GET'&&url.pathname==='/api/owners')return send(res,200,{owners:withActivity(withOwnerAssets(withCashItems(directory(),records,catalogMap,state.cashItems||[]),records,catalogMap,state.cashItems||[],marketPrices),activityError?{entries:{}}:activity).map(o=>({...o,jobs:jobs.snapshot(o)?{capped:jobs.snapshot(o).capped,updatedAt:jobs.snapshot(o).updatedAt}:null,assetDayChanges:assetDayChanges(o),portraitStatus:o.type==='キャラクター'?getPortrait.status(o):null,pointChange:moneySummary(ledger,'points:'+o.id).change,dayChange:moneySummary(ledger,(o.type==='FC'?'fc:':o.type==='リテイナー'?'retainer:':'character:')+o.id).change})),updatedAt:sourceUpdated,activityWarning:activityError});
     if(req.method==='GET'&&url.pathname==='/api/storage'){
  const owners=directory(),view=storageView(savedSlots.filter(r=>!omittedSet().has(r.owner)),owners,catalogMap,url.searchParams),byId=new Map(owners.map(o=>[o.id,o]));
@@ -313,7 +409,12 @@ const server=http.createServer(async(req,res)=>{
       const stream=purchaseHistory.csv(Object.fromEntries(url.searchParams),[...omittedSet()].sort());
       try{for await(const chunk of stream){if(res.destroyed)break;if(!res.headersSent)res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="purchases.csv"','Cache-Control':'no-store'});if(!res.write(chunk))await new Promise(resolve=>{const done=()=>{res.off('drain',done);res.off('close',done);resolve();};res.once('drain',done);res.once('close',done);});}res.end();}catch(e){if(res.headersSent)res.destroy();else throw e;}return;
     }
-    if(req.method==='GET'&&url.pathname==='/api/sales')return send(res,200,{...salesView(salesRecords.filter(r=>!omittedSet().has(r.retainerId)&&!(marketCharacters.get(r.retainerId)?.parentIds||[]).some(id=>omittedSet().has(id))),characters,marketCharacters,catalogMap,worlds,url.searchParams),revision:exportRevision(omittedSet()),source:salesPath(),updatedAt:salesUpdated,error:salesError,nameWarning:marketError});
+    if(req.method==='GET'&&url.pathname==='/api/sales'){
+     const revision=exportRevision(omittedSet());
+     if(notModified(req,res,[revision,salesUpdated,salesError,marketError]))return;
+     const active=salesRecords.filter(r=>!omittedSet().has(r.retainerId)&&!(marketCharacters.get(r.retainerId)?.parentIds||[]).some(id=>omittedSet().has(id)));
+     return send(res,200,{...salesView(active,characters,marketCharacters,catalogMap,worlds,url.searchParams),revision,source:salesPath(),updatedAt:salesUpdated,error:salesError,nameWarning:marketError});
+    }
     if(req.method==='GET'&&url.pathname==='/api/currencies'){
       const p=url.searchParams,owner=p.get('owner')||'',q=(p.get('q')||'').normalize('NFKC').toLocaleLowerCase('ja');
       const rows=currencyRows(savedSlots.filter(r=>!omittedSet().has(r.owner)),directory(),catalogMap).filter(r=>(!owner||r.owner===owner)&&(!q||(r.name+' '+r.ownerName+' '+r.world).normalize('NFKC').toLocaleLowerCase('ja').includes(q)||String(r.id)===q));
@@ -322,12 +423,14 @@ const server=http.createServer(async(req,res)=>{
     }
     if(req.method==='GET'&&url.pathname==='/api/items'){
       const p=url.searchParams,view=p.get('view')||'inventory',list=state.lists.find(x=>x.id===p.get('list'));
+      const revision=exportRevision(omittedSet()),listKey=list?'list:'+list.id:null;
+      if(notModified(req,res,[revision,listKey&&seriesVersions.get(listKey),listKey&&japanDay()]))return;
       const currencyIds=new Set([1,80,...savedSlots.filter(isCurrencyRecord).map(r=>r.id)]);
       const itemRecords=activeRecords().filter(r=>!currencyIds.has(r.id)&&!(['catalog','inventory'].includes(view)&&p.get('excludeArmoury')==='1'&&r.category===5)&&(view==='market'?r.category===9:!(['catalog','list'].includes(view)&&p.get('excludeMarket')==='1'&&r.category===9)));
       const character=p.get('character')||'',retainer=p.get('retainer')||'';const allowed=new Set(directory().filter(o=>!character||o.id===character||o.parentIds?.includes(character)).map(o=>o.id));
       const scoped=itemRecords.filter(r=>allowed.has(r.owner)&&(!retainer||r.owner===retainer));
       const totals=aggregate(scoped,p.get('owner')||'',view==='market'?'9':p.get('location')||'');
-      const ids=view==='catalog'?new Set([...catalogMap.keys(),...totals.keys()]):view==='favorites'?state.favorites:view==='list'?(list?.items.map(x=>x.id)||[]):[...totals.keys()];
+      const ids=view==='catalog'&&p.get('excludeZero')==='0'?new Set([...catalogMap.keys(),...totals.keys()]):view==='favorites'?state.favorites:view==='list'?(list?.items.map(x=>x.id)||[]):[...totals.keys()];
       const q=(p.get('q')||'').normalize('NFKC').toLocaleLowerCase('ja').trim();
       let items=[...ids].filter(id=>!currencyIds.has(id)).map(id=>({...catalogMap.get(id),id,...(totals.get(id)||{quantity:0,nq:0,hq:0,collectable:0,locations:[]}),name:catalogMap.get(id)?.name||`アイテム #${id}`,favorite:state.favorites.includes(id),target:list?.items.find(x=>x.id===id)?.target??null}));
       if(view==='list'&&list)items=items.map(x=>applyExclusions(x,list.items.find(i=>i.id===x.id)?.excludedLocations));
@@ -348,7 +451,7 @@ const server=http.createServer(async(req,res)=>{
       if(p.get('group')==='category')items.sort((a,b)=>(a.category||'').localeCompare(b.category||'','ja'));
       const pageSize=p.get('export')==='1'?500:60;
       const total=items.length, page=Math.max(1,Math.min(Number(p.get('page'))||1,Math.max(1,Math.ceil(total/pageSize))));
-      return send(res,200,{items:items.slice((page-1)*pageSize,page*pageSize).map(item=>{const locations=item.locations||[],names=[...new Set(locations.map(l=>characters.get(l.owner)?.world).filter(Boolean))];const price=marketPrices.item(item.id,''),tagged=(state.cashItems||[]).includes(item.id);return {...item,market:{region:price.region,total:marketValue(item,price.region,tagged,price.marketable),worlds:names.map(world=>{const p=marketPrices.item(item.id,world);return {...p,total:marketValue(item,p.local,tagged,p.marketable)};})}};}),page,pages:Math.max(1,Math.ceil(total/pageSize)),total,summary,listSummary,revision:exportRevision(omittedSet()),listDayChange:list?moneySummary(visibleHistory(ledger,excludedGilKeys(url.searchParams),new Map([['list:'+list.id,list.pricing||'npc']])),'list:'+list.id).change:null});
+      return send(res,200,{items:items.slice((page-1)*pageSize,page*pageSize).map(item=>{const locations=item.locations||[],names=[...new Set(locations.map(l=>characters.get(l.owner)?.world).filter(Boolean))];const price=marketPrices.item(item.id,''),tagged=(state.cashItems||[]).includes(item.id);return {...item,market:{region:price.region,total:marketValue(item,price.region,tagged,price.marketable),worlds:names.map(world=>{const p=marketPrices.item(item.id,world);return {...p,total:marketValue(item,p.local,tagged,p.marketable)};})}};}),page,pages:Math.max(1,Math.ceil(total/pageSize)),total,summary,listSummary,revision,listDayChange:listKey&&ledger.series[listKey]?moneySummary(visibleHistory({series:{[listKey]:ledger.series[listKey]}},excludedKeys(),new Map([[listKey,list.pricing||'npc']])),listKey).change:null});
     }
     if(req.method==='POST'){
       if(req.headers['x-app-token']!==token)return send(res,403,{error:'ページを再読み込みしてください。'});

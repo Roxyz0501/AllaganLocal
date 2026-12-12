@@ -38,6 +38,46 @@ test('list dashboard uses the selected historical price; exports detect exclusio
   const after=await Promise.all(routes.map(json));after.forEach((r,i)=>assert.notEqual(r.revision,before[i].revision));
   assert.equal((await json('/api/items?view=list&list=prices')).listDayChange,0);
   await action({action:'excluded-characters',ids:[]});assert.equal((await json('/api/items?view=list&list=prices')).listDayChange,35);
+  const get=async (route,etag)=>{
+   const response=await fetch(base+route,{headers:etag?{'If-None-Match':etag}:{}});
+   const body=await response.text();
+   if(response.status===304)assert.equal(body,'');
+   else assert.equal(response.status,200);
+   return {status:response.status,tag:response.headers.get('etag'),data:body&&JSON.parse(body)};
+  };
+  const refresh=async()=>{
+   const r=await fetch(base+'/api/refresh',{method:'POST',headers:{'X-App-Token':boot.token}});
+   assert.equal(r.status,200);const status=await r.json();assert.equal(status.sourceError,'');return status;
+  };
+  const item='/api/money-history?summary=1&key=item:5&metric=count&day='+day;
+  const inventoryRoute='/api/items?view=catalog&excludeZero=1';
+  const tags=new Map();
+  for(const route of ['/api/status',inventoryRoute,item,'/api/sales','/api/money-history?key=list:prices']){
+   const first=await get(route);assert.ok(first.tag);tags.set(route,first.tag);
+   assert.equal((await get(route,first.tag)).status,304,route);
+  }
+  assert.equal((await get(item+'&character='+owner,tags.get(item))).status,200);
+  assert.equal((await get(inventoryRoute+'&q=x',tags.get(inventoryRoute))).status,200);
+  await writeFile(source,row.join(','));
+  const same=await refresh();
+  assert.equal(same.inventoryHash,boot.status.inventoryHash);
+  assert.equal(same.lastRead,boot.status.lastRead);
+  assert.equal((await get(inventoryRoute,tags.get(inventoryRoute))).status,304);
+  const other=[...row];other[2]='8';other[22]='1';
+  await writeFile(source,[row,other].join('\n'));await refresh();
+  assert.equal((await get(item,tags.get(item))).status,304);
+  assert.equal((await get(inventoryRoute,tags.get(inventoryRoute))).status,200);
+  row[3]='9';
+  await writeFile(source,[row,other].join('\n'));await refresh();
+  const changed=await get(item,tags.get(item));
+  assert.equal(changed.status,200);assert.equal(changed.data.value,9);
+  const detail=await json('/api/money-history?key=all:items&day='+day);
+  assert.ok(detail.days[0].origins.some(o=>o.quantityDelta===2));
+  await action({action:'excluded-characters',ids:[owner]});
+  const excluded=await get(item,changed.tag);
+  assert.equal(excluded.status,200);assert.equal(excluded.data.value,null);
+  await action({action:'excluded-characters',ids:[]});
+  assert.equal((await get(item,excluded.tag)).data.value,9);
   for(const query of ['day=bad','day=2026-02-30','from=bad','from=2026-10-10&to=2026-10-01'])assert.equal((await fetch(base+'/api/money-history?'+query)).status,400,query);
  }finally{
   if(child.exitCode===null){const exited=new Promise(resolve=>child.once('exit',resolve));const key=await readFile(path.join(dir,'server-control.key'),'utf8');await fetch(base+'/api/host-stop',{method:'POST',headers:{'X-Allagan-Control':key}});await exited;}

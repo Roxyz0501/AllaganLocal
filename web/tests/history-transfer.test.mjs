@@ -31,6 +31,26 @@ test('a two-item transfer preserves family count and price and attributes both s
   assert.equal((await store.read(range)),scoped);assert.equal(store.metrics.reads,2);
   const all=await store.read({...range,patterns:['item-owner:111:5','item-owner:222:5']});
   assert.equal(view(all,'','count').value,10);assert.equal(view(all,'','count').change,0);
+  const before=store.metrics.reads;
+  const origins=await store.read({from:range.to,to:range.to,patterns:['item-owner:*:[0-9]*'],changesOnly:true});
+  assert.equal(store.metrics.reads-before,2,'only the changed item and its prior observation');
+  const combined=moneyView(scopedItems(await store.read({...range,patterns:['item-owner:111:all']}),'111',new Set(),'all:items'),'all:items',range.to);
+  assert.deepEqual(historyOrigins(combined,origins,[],new Set(),'all:items').days[0].origins.map(o=>o.quantityDelta),[-2,2]);
+  const reads=store.metrics.reads,interrupt=new AbortController();
+  const batch={from:range.to,to:range.to,patterns:['item-owner:111:5']};
+  const cancelled=store.read({...batch,signal:interrupt.signal});
+  const requests=Array.from({length:4},()=>store.read(batch));
+  interrupt.abort();
+  await assert.rejects(cancelled,{name:'AbortError'});
+  const replies=await Promise.all(requests);
+  assert.ok(replies.every(r=>r===replies[0]));
+  assert.equal(store.metrics.reads-reads,2);
+  assert.equal(store.inflight.size,0);
+  const firstDay='2025-01-02',key='item-owner:111:9';
+  await store.append([{key,label:'Earlier',point:{at:firstDay+'T00:00:00Z',amounts:{value:11}},changed:true}]);
+  const latest=await store.read({latestOnly:true});
+  assert.equal(latest.series[key].changes[0].amounts.value,11);
+  assert.equal(latest.series['item-owner:111:5'].changes[0].amounts.locations[0].value,3);
   await store.close();
  } finally{await rm(dir,{recursive:true,force:true});}
 });

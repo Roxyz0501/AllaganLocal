@@ -1,6 +1,6 @@
 import {pagedSource,salesColumns,salesRow} from './csv-sources.js';
 const $=id=>document.getElementById(id),fmt=n=>new Intl.NumberFormat('ja-JP').format(n),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let csvData,csvParams;
+let csvData,csvParams,salesTag='';
 let page=1,seq=0,timer,lastPayload='',activeQuery='',activeController;
 export function cancelSalesLoad(){seq++;clearTimeout(timer);activeController?.abort();activeController=null;activeQuery='';}
 function select(id,options){const value=$(id).value;$(id).innerHTML='<option value="">すべて</option>'+options.map(x=>`<option value="${esc(x.id)}">${esc(x.name)} @ ${esc(x.world)}</option>`).join('');if(value&&!options.some(x=>x.id===value))$(id).add(new Option('選択した対象（履歴なし）',value));$(id).value=value;}
@@ -11,9 +11,13 @@ export async function loadSales(){
     if(mode==='today'||mode==='yesterday'){const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());$('salesFrom').value=$('salesTo').value=mode==='yesterday'?new Date(Date.parse(today+'T00:00:00Z')-86400000).toISOString().slice(0,10):today;}
     const p=new URLSearchParams({q:$('salesSearch').value,character:$('salesCharacter').value,retainer:$('salesRetainer').value,from:$('salesFrom').value,to:$('salesTo').value,page:String(page)});
     const query=p.toString();if(activeController&&activeQuery===query)return;activeController?.abort();controller=new AbortController();activeController=controller;activeQuery=query;request=++seq;
-    const res=await fetch('/api/sales?'+p,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])}),data=await res.json();if(!res.ok)throw new Error(data.error||'販売履歴を読み込めません。');if(request!==seq)return;
+    const tag=query===csvParams?.toString()?salesTag:'';
+    const res=await fetch('/api/sales?'+p,{headers:tag?{'If-None-Match':tag}:{},signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
+    if(request!==seq||res.status===304)return;
+    const data=await res.json();if(!res.ok)throw new Error(data.error||'販売履歴を読み込めません。');if(request!==seq)return;
+    salesTag=res.headers?.get('etag')||'';
     $('salesWarning').hidden=!data.error&&!data.nameWarning;$('salesWarning').textContent=[data.error,data.nameWarning].filter(Boolean).join(' ');
-    csvParams=p;const signature=JSON.stringify(data);if(signature===lastPayload)return;
+    csvParams=p;const signature=salesTag||JSON.stringify(data);if(signature===lastPayload)return;
     csvData=data;csvParams=p;page=data.page;select('salesCharacter',data.characters);select('salesRetainer',data.retainers);
     $('salesWarning').hidden=!data.error&&!data.nameWarning;$('salesWarning').textContent=[data.error,data.nameWarning].filter(Boolean).join(' ');
     $('salesCount').textContent=fmt(data.summary.count);$('salesQuantity').textContent=fmt(data.summary.quantity);$('salesGross').textContent=fmt(data.summary.gross);const fee=Math.floor(data.summary.gross*0.1);$('salesFee').textContent=`手数料10%（概算） ${fmt(fee)} G ／ 差引 ${fmt(data.summary.gross-fee)} G`;
@@ -24,7 +28,7 @@ export async function loadSales(){
     $('salesResult').textContent=`${fmt(data.total)}件の記録`;$('salesEmpty').hidden=data.total>0;$('salesPage').textContent=`${data.page} / ${data.pages} ページ`;$('salesPrev').disabled=data.page<=1;$('salesNext').disabled=data.page>=data.pages;
     $('salesUpdated').textContent='ファイル保存: '+(data.updatedAt?new Date(data.updatedAt).toLocaleString('ja-JP'):'未読込');$('salesRange').textContent=data.range?`保存されている記録の期間: ${data.range.from.replace('T',' ')} ～ ${data.range.to.replace('T',' ')}`:'売却記録がまだありません。';
     lastPayload=signature;
-  }catch(e){if(request===seq&&!controller?.signal.aborted){$('salesWarning').hidden=false;$('salesWarning').textContent=(e.name==='TimeoutError'?'販売履歴の応答が遅れています。':e.message)+' 前回の表示を保持し、自動で再試行します。';}}finally{if(activeController===controller){activeController=null;activeQuery='';}}
+  }catch(e){if(request===seq&&!controller?.signal.aborted){salesTag='';$('salesWarning').hidden=false;$('salesWarning').textContent=(e.name==='TimeoutError'?'販売履歴の応答が遅れています。':e.message)+' 前回の表示を保持し、自動で再試行します。';}}finally{if(activeController===controller){activeController=null;activeQuery='';}}
 }
 for(const id of ['salesCharacter','salesRetainer','salesFrom','salesTo','salesDay'])$(id).onchange=()=>{if(id==='salesCharacter')$('salesRetainer').value='';page=1;loadSales();};
 $('salesSearch').oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{page=1;loadSales();},250);};

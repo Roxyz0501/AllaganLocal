@@ -11,7 +11,7 @@ const $=id=>document.getElementById(id);
 const targetDrafts=new Map();
 const fmt=n=>new Intl.NumberFormat('ja-JP').format(n);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let token,state,status,view='catalog',listId='',page=1,result,request=0,nameMode='create',addingTo='',toastTimer,polling=false,loadedStamp='',loadedCatalog='',loadedCharacters='';
+let token,state,status,view='catalog',listId='',page=1,result,request=0,nameMode='create',addingTo='',toastTimer,polling=false,loadedStamp='';
 let historyReady=false,restoringHistory=false,detailRequest=0,detailShownRequest=0;
 const historyFields=['itemHistoryCharacter','excludeZero','itemHistoryMetric','itemHistorySearch','retainer','salesDay','excludeArmoury','excludeMarket','search','owner','location','sort','sortDirection','group','destination','storageSearch','storageDirectoryLayout','characterSort','characterStatusFilter','salesSearch','salesCharacter','salesRetainer','salesFrom','salesTo','currencySearch','currencyOwner','moneyEntity','moneyPeriod','moneyDay','moneyFrom','moneyTo','salesPeriod'];
 function navigationSnapshot(){return {allagan:true,view,listId,page,addingTo,storage:storageNavigation(),sales:salesNavigation(),purchases:purchaseNavigation(),fields:Object.fromEntries(historyFields.map(id=>[id,$(id).type==='checkbox'?$(id).checked:$(id).value]))};}
@@ -79,7 +79,14 @@ function renderStatus(){
   $('catalogInfo').textContent=`${fmt(status.catalogItems)}アイテム · 更新 ${date(status.catalogUpdated)}${status.catalogJob.message?' · '+status.catalogJob.message:''}`;
   $('updateCatalog').disabled=status.catalogJob.running;
 }
-let lastItemsPayload='',csvItemParams;
+let lastItemsPayload='',csvItemParams,itemTag='';
+async function conditionalGet(url,etag){
+ const response=await fetch(url,{headers:etag?{'If-None-Match':etag}:{}});
+ if(response.status===304&&etag)return null;
+ const data=await response.json();
+ if(!response.ok)throw Error(data.error||'接続できません');
+ return {data,tag:response.headers.get('etag')||''};
+}
 async function load(){
  for(const b of document.querySelectorAll('[data-sort-direction]'))b.setAttribute('aria-pressed',String(b.dataset.sortDirection===$('sortDirection').value));
  renderRetainerFilter();
@@ -91,7 +98,15 @@ async function load(){
   const seq=++request;
   const p=new URLSearchParams({excludeArmoury:['catalog','inventory'].includes(view)&&$('excludeArmoury').checked?'1':'0',excludeZero:$('excludeZero').checked?'1':'0',excludeMarket:$('excludeMarket').checked?'1':'0',view,list:listId,page:String(page),q:$('search').value,character:$('owner').value,retainer:(view==='market'||['4','7','9'].includes($('location').value))?$('retainer').value:'',location:$('location').value,sort:$('sort').value,direction:$('sortDirection').value,group:$('group').value});
   $('items').setAttribute('aria-busy','true');
-  try{const next=await api('/api/items?'+p);if(seq!==request)return;result=next;csvItemParams=new URLSearchParams(p);page=result.page;const signature=JSON.stringify([view,listId,$('group').value,$('destination').value,status.charactersStamp,next]);if(signature!==lastItemsPayload){lastItemsPayload=signature;renderItems();}}
+  try{
+   const query=p.toString();
+   const next=await conditionalGet('/api/items?'+query,query===csvItemParams?.toString()?itemTag:'');
+   if(seq!==request)return;
+   if(next){result=next.data;itemTag=next.tag;csvItemParams=new URLSearchParams(p);}
+   page=result.page;
+   const signature=JSON.stringify([view,listId,$('group').value,$('destination').value,itemTag||result]);
+   if(signature!==lastItemsPayload){renderItems();lastItemsPayload=signature;}
+  }
   finally{if(seq===request)$('items').removeAttribute('aria-busy');}
 }
 function price(n){return n==null?'<span class="price-missing">—</span>':`${fmt(n)}<span class="gil">G</span>`;}
@@ -221,10 +236,38 @@ $('sourceForm').onsubmit=run(async e=>{e.preventDefault();await action({action:'
 $('ownerNames').onsubmit=run(async e=>{e.preventDefault();await action({action:'owner-name',owner:e.target.dataset.owner,name:e.target.querySelector('input').value});toast('表示名を保存しました');});
 $('updateCatalog').onclick=run(async()=>{await api('/api/catalog',{});status=await api('/api/status');renderStatus();toast('辞書の更新を開始しました');});
 document.addEventListener('keydown',e=>{if(e.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)&&!document.querySelector('dialog[open]')){e.preventDefault();$(view==='sales'?'salesSearch':'search').focus();}});
-try{const boot=await api('/api/bootstrap');({token,state,status}=boot);const localExcluded=JSON.parse(localStorage.getItem('allagan.excludedCharacters')||'[]');if(JSON.stringify(localExcluded)!==JSON.stringify(state.excludedCharacters||[])){const synced=await api('/api/action',{action:'excluded-characters',ids:localExcluded});state=synced.state;status=synced.status;}const saved=history.state;if(saved?.allagan){try{await restoreNavigation(saved);}catch{view='catalog';listId='';page=1;renderNav();renderStatus();await load();}}else{renderNav();renderStatus();await load();}loadedStamp=status.lastRead;loadedCatalog=status.catalogUpdated;loadedCharacters=status.charactersStamp;historyReady=true;history.replaceState(navigationSnapshot(),'');}
+try{const boot=await api('/api/bootstrap');({token,state,status}=boot);const localExcluded=JSON.parse(localStorage.getItem('allagan.excludedCharacters')||'[]');if(JSON.stringify(localExcluded)!==JSON.stringify(state.excludedCharacters||[])){const synced=await api('/api/action',{action:'excluded-characters',ids:localExcluded});state=synced.state;status=synced.status;}const saved=history.state;if(saved?.allagan){try{await restoreNavigation(saved);}catch{view='catalog';listId='';page=1;renderNav();renderStatus();await load();}}else{renderNav();renderStatus();await load();}loadedStamp=displayStamp(status);historyReady=true;history.replaceState(navigationSnapshot(),'');}
 catch(e){$('warning').hidden=false;$('warning').textContent='接続できません: '+e.message;}
-let lastAutomaticRefresh=Date.now();
-setInterval(async()=>{if(polling||!state||document.hidden||Date.now()-lastAutomaticRefresh<(status.refreshSeconds||60)*1000)return;lastAutomaticRefresh=Date.now();polling=true;try{const next=await api('/api/status');if(view==='sales')await loadSales();if(view==='purchases')await loadPurchases(true);if(['characters','storage','companies'].includes(view))await refreshOpenSales();const changed=next.lastRead!==loadedStamp||next.catalogUpdated!==loadedCatalog||next.charactersStamp!==loadedCharacters;status=next;renderStatus();if(changed&&!document.activeElement.classList.contains('target')){await load();loadedStamp=status.lastRead;loadedCatalog=status.catalogUpdated;loadedCharacters=status.charactersStamp;}}catch(e){$('connectionText').textContent='サーバーに接続できません';$('connectionDot').classList.add('error');}finally{polling=false;}},1000);
+function displayStamp(s){
+ return JSON.stringify([s.inventoryHash||s.lastRead,s.catalogUpdated,s.charactersStamp,s.aliases,s.exclusions,s.historyRevision,s.day]);
+}
+let lastAutomaticRefresh=Date.now(),statusTag='',taggedStatus,disconnected=false;
+setInterval(async()=>{
+ if(polling||!state||document.hidden||Date.now()-lastAutomaticRefresh<(status.refreshSeconds||60)*1000)return;
+ lastAutomaticRefresh=Date.now();polling=true;
+ try{
+  const previous=status;
+  const next=await conditionalGet('/api/status',previous===taggedStatus?statusTag:'');
+  if(status!==previous||document.hidden)return;
+  if(next){taggedStatus=status=next.data;statusTag=next.tag;}
+  if(next||disconnected)renderStatus();
+  disconnected=false;
+  const stamp=displayStamp(status),changed=stamp!==loadedStamp;
+  if(view==='sales')await loadSales();
+  else if(view==='purchases')await loadPurchases(true);
+  else if(changed){
+   if(document.activeElement?.classList.contains('target'))return;
+   if(view==='money'){
+    if($('moneyView').classList.contains('history-pending'))return;
+    await loadMoney(undefined,true);
+   }else await load();
+  }else if(['characters','storage','companies'].includes(view))await refreshOpenSales();
+  loadedStamp=stamp;
+ }catch(e){
+  disconnected=true;
+  $('connectionText').textContent='サーバーに接続できません';$('connectionDot').classList.add('error');
+ }finally{polling=false;}
+},1000);
 if(document.modelContext?.registerTool){
   let lifecycle;window.addEventListener('pagehide',()=>lifecycle?.abort(),{once:true});
   const register=()=>{lifecycle?.abort();lifecycle=new AbortController();

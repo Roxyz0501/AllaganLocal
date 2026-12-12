@@ -148,9 +148,18 @@ function disclosure(key,title,body,defaultOpen=false,lazy=false){
 function embeddedSales(o){return `<details class="storage-disclosure embedded-sales" data-sales-scope="${esc(o.id)}" data-sales-type="${o.type==='キャラクター'?'character':'retainer'}"><summary>マーケット販売履歴${o.type==='キャラクター'?'（所属リテイナー合計）':''}</summary><div class="embedded-sales-body"><p class="muted">開くと販売履歴を読み込みます。</p></div></details>`;}
 async function loadEmbeddedSales(el,page=1){
  if(el.dataset.busy)return;el.dataset.busy='1';const body=el.querySelector('.embedded-sales-body');
- try{const p=new URLSearchParams({[el.dataset.salesType]:el.dataset.salesScope,page:String(page)}),d=await json('/api/sales?'+p);if(!el.isConnected)return;const signature=JSON.stringify(d);if(el.dataset.salesSignature===signature)return;el.dataset.salesSignature=signature;el.dataset.salesPage=String(d.page);
+ try{
+  const p=new URLSearchParams({[el.dataset.salesType]:el.dataset.salesScope,page:String(page)});
+  const tag=String(page)===el.dataset.salesPage?el.dataset.salesTag:'';
+  const response=await fetch('/api/sales?'+p,{headers:tag?{'If-None-Match':tag}:{}});
+  if(response.status===304||!el.isConnected)return;
+  const d=await response.json();
+  if(!response.ok)throw Error(d.error||'読込に失敗しました');
+  if(!el.isConnected)return;
+  el.dataset.salesTag=response.headers.get('etag')||'';
+  el.dataset.salesPage=String(d.page);
  const fee=Math.floor(d.summary.gross*.1);body.innerHTML=`${d.error?'<p class="warning">'+esc(d.error)+'</p>':''}<div class="embedded-sales-summary"><strong>売上合計 ${money(d.summary.gross)}</strong><span>${fmt(d.summary.count)}件 / ${fmt(d.summary.quantity)}個 · 全期間</span><small>手数料10%（概算） ${money(fee)} / 差引 ${money(d.summary.gross-fee)}</small></div><div class="table-scroll"><table><thead><tr><th>記録日時</th><th>アイテム</th><th>リテイナー</th><th>個数</th><th>単価</th><th>販売額</th></tr></thead><tbody>${d.items.map(r=>`<tr><td>${esc(r.detectedAt.replace('T',' '))}</td><td><div class="item-identity"><img class="item-icon" data-image="/api/icon/${r.itemId}" width="40" height="40" alt=""><button translate="no" data-embedded-item="${r.itemId}">${esc(r.name)}${r.hq?' HQ':''}</button></div></td><td><span translate="no">${esc(r.retainerName)}</span><small> @ ${esc(r.world)}</small></td><td class="number">${fmt(r.quantity)}</td><td class="number">${money(r.unitPrice)}</td><td class="number">${money(r.gross)}</td></tr>`).join('')||'<tr><td colspan="6">販売履歴はありません。</td></tr>'}</tbody></table></div><div class="embedded-sales-paging"><button data-embedded-page="${d.page-1}" ${d.page<=1?'disabled':''}>← 前へ</button><span>${d.page} / ${d.pages} ページ</span><button data-embedded-page="${d.page+1}" ${d.page>=d.pages?'disabled':''}>次へ →</button><button data-embedded-page="${d.page}">再読み込み</button></div>`;el.dataset.loaded='1';
- }catch(e){body.innerHTML='<p class="warning">'+esc(e.message)+'</p><button data-embedded-page="1">再試行</button>';}finally{delete el.dataset.busy;}
+ }catch(e){delete el.dataset.salesTag;body.innerHTML='<p class="warning">'+esc(e.message)+'</p><button data-embedded-page="1">再試行</button>';}finally{delete el.dataset.busy;}
 }
 $('storageContents').addEventListener('toggle',e=>{if(e.target.matches('.embedded-sales')&&e.target.open&&!e.target.dataset.loaded)loadEmbeddedSales(e.target);},true);
 $('storageContents').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.embeddedPage)loadEmbeddedSales(b.closest('.embedded-sales'),Number(b.dataset.embeddedPage));if(b.dataset.embeddedItem)document.dispatchEvent(new CustomEvent('open-item-detail',{detail:{id:Number(b.dataset.embeddedItem)}}));});
