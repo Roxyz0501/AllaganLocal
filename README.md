@@ -4,7 +4,7 @@ Author: **Roxyz0501**. New standalone Dalamud plugin.
 
 [日本語の導入案内](README.ja.md)
 
-Starts the bundled local inventory website when the plugin loads. Use the plugin settings or `/allaganlocal` to open the dashboard. The browser opens only when you click **Open dashboard**. There are no scheduled Windows tasks and no polling console windows.
+Starts the bundled local inventory website when the plugin loads. Type `/allaganlocal` to open the settings window. Choose **Settings → Open dashboard** to launch the browser. The copy icon in **Commands** copies the command without running it. There are no scheduled Windows tasks and no polling console windows.
 
 ## Installation and data
 

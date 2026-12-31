@@ -11,6 +11,7 @@ namespace AllaganLocalPlugin;
 
 public sealed class Plugin : IDalamudPlugin
 {
+ private readonly StandardPluginCommands commandsTab = new(CommandReference.Settings);
  private readonly StandardPluginInfo info = new(
   new PluginDependency("InventoryTools", "Allagan Tools", true,
    new("Inventory and gil", "所持品・所持金", "Inventar und Gil", "Inventaire et gils", "소지품 및 길", "物品与金币", "物品與金幣")),
@@ -46,7 +47,7 @@ public sealed class Plugin : IDalamudPlugin
   host=new DashboardHost(root,data,text=>log.Warning(text));
   historyFiles=new HistoryFiles(data);
   pi.UiBuilder.Draw+=Draw;pi.UiBuilder.OpenConfigUi+=Open;pi.UiBuilder.OpenMainUi+=Open;
-  command=new CommandInfo((_,_)=>Open()){HelpMessage=T("command-help")};commands.AddHandler("/allaganlocal",command);
+  command=new CommandInfo((_,_)=>Open()){HelpMessage=T("command-help")};commands.AddHandler(CommandReference.Name,command);
   client.Logout+=OnLogout;
   PublishLanguage();
   _=host.OnPluginLoadAsync(config.AutoStart);
@@ -93,7 +94,8 @@ public sealed class Plugin : IDalamudPlugin
      T("ui.7"),"settings",DrawSettings,
      T("language-tab"),DrawLanguageSettings,
      T("ui.12"),DrawSupport,
-     StandardPluginInfo.Title(config.Language!), () => info.Draw(pi, config.Language!));
+     infoLabel: StandardPluginInfo.Title(config.Language!), drawInfo: () => info.Draw(pi, config.Language!),
+     commandsLabel: StandardPluginCommands.Title(config.Language!), drawCommands: () => commandsTab.Draw(config.Language!));
     ImGui.EndTabBar();
    }
   }ImGui.End();
@@ -118,5 +120,5 @@ public sealed class Plugin : IDalamudPlugin
      if(uiError!=null)ImGui.TextWrapped(T(uiError));
  }
  private void DrawSupport()=>StandardPluginTabs.DrawSupportContent(T("ui.12"),T("ui.13"),T("support-recipient"),T("support-button"));
- public void Dispose(){disposed=true;pi.UiBuilder.Draw-=Draw;pi.UiBuilder.OpenConfigUi-=Open;pi.UiBuilder.OpenMainUi-=Open;commands.RemoveHandler("/allaganlocal");client.Logout-=OnLogout;settings.Dispose();historyFiles.Dispose();host.Dispose();fonts.Dispose();}
+ public void Dispose(){disposed=true;pi.UiBuilder.Draw-=Draw;pi.UiBuilder.OpenConfigUi-=Open;pi.UiBuilder.OpenMainUi-=Open;commands.RemoveHandler(CommandReference.Name);client.Logout-=OnLogout;settings.Dispose();historyFiles.Dispose();host.Dispose();fonts.Dispose();}
 }
